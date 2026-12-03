@@ -1193,7 +1193,7 @@ function backManagementToPortal(){
 }
 function futureManagement(){openManagement()}
 
-const SEED={"app":"RH Performa - Cargos e Salários por Pontos","version":"9.17.2","units":[],"departments":[],"statuses":["Pendente","Em andamento","Em revisão","Concluída"],"educations":["Ensino Fundamental Incompleto","Ensino Fundamental Completo","Ensino Médio Incompleto","Ensino Médio Completo","Ensino Superior Cursando","Ensino Superior Completo","Pós-graduação/MBA Cursando","Pós-graduação/MBA Completo","Mestrado Cursando","Mestrado Completo","Doutorado Cursando","Doutorado Completo"],"experiences":[],"factors":[],"evaluations":[],"classes":[],"jobs":[],"employees":[],"research":[],"contractModels":[],"architecture":{"mode":"LINEAR","management":[],"specialist":[]},"researchMarketNames":["Mercado 1","Mercado 2","Mercado 3","Mercado 4","Mercado 5","Mercado 6"],"marketAnalysis":{"source":"mean","selectedModel":"exponential"},"researchFinalized":false,"researchFinalizedAt":null,"researchFinalizedCargoKeys":[],"implementationLocked":false,"settings":{"evaluationType":"Exponencial","salaryAmplitude":0.1,"classProgression":1.2,"salarySteps":10,"modelSalaryStep":1,"frameworkChargesPct":0,"salaryTableCreationYear":new Date().getFullYear()}};
+const SEED={"app":"RH Performa - Cargos e Salários por Pontos","version":"10.0.0","units":[],"departments":[],"statuses":["Pendente","Em andamento","Em revisão","Concluída"],"educations":["Ensino Fundamental Incompleto","Ensino Fundamental Completo","Ensino Médio Incompleto","Ensino Médio Completo","Ensino Superior Cursando","Ensino Superior Completo","Pós-graduação/MBA Cursando","Pós-graduação/MBA Completo","Mestrado Cursando","Mestrado Completo","Doutorado Cursando","Doutorado Completo"],"experiences":[],"factors":[],"evaluations":[],"classes":[],"jobs":[],"employees":[],"research":[],"contractModels":[],"architecture":{"mode":"LINEAR","management":[],"specialist":[]},"researchMarketNames":["Mercado 1","Mercado 2","Mercado 3","Mercado 4","Mercado 5","Mercado 6"],"marketAnalysis":{"source":"mean","selectedModel":"exponential"},"researchFinalized":false,"researchFinalizedAt":null,"researchFinalizedCargoKeys":[],"implementationLocked":false,"settings":{"evaluationType":"Exponencial","salaryAmplitude":0.1,"classProgression":1.2,"salarySteps":10,"modelSalaryStep":1,"frameworkChargesPct":0,"salaryTableCreationYear":new Date().getFullYear()}};
 const STORAGE='rhPerformaPontosV3_14_ZERADO';
 const PROJECT_FORMAT='RH_PERFORMA_PROJECT';
 const PROJECT_FORMAT_VERSION=1;
@@ -1246,7 +1246,7 @@ if(db.management){
 }
 REQUIRED_EDUCATIONS.slice().reverse().forEach(x=>{if(!db.educations.includes(x)) db.educations.unshift(x)});
 saveDb();
-db.version='9.17.2';
+db.version='10.0.0';
 if(!Array.isArray(db.contractModels)) db.contractModels=[];
 const DEFAULT_JOB_COMPLEXITY_LEVELS=[
 'Estagiário',
@@ -1370,6 +1370,8 @@ function loadDb(){
  return structuredClone(SEED);
 }
 function saveDb(){
+ if(projectBootstrapping)return;
+ syncRevisedCalculations();
  try{localStorage.setItem(STORAGE+'_RECOVERY',JSON.stringify(db))}catch(e){}
  if(!projectBootstrapping){
    projectDirty=true;
@@ -1429,11 +1431,80 @@ function companyTenure(v){
  const yp=years===1?'ano':'anos',mp=months===1?'mês':'meses';return `${years} ${yp} e ${months} ${mp}`;
 }
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800)}
-function klass(total){const generated=salaryStructure();const list=generated?.rows?.length?generated.rows:db.classes;return list.find((c,i)=>total>=Number(c.min??-Infinity)&&(i===list.length-1?total<=Number(c.max??Infinity):total<Number(c.max??Infinity)))||list.slice().sort((a,b)=>a.midPoint-b.midPoint).find(c=>total<=c.midPoint)||list.at(-1)}
+
+/* V10.0.0 — núcleo de validação e classificação */
+function legacyApproved(){return db.implementationLocked===true&&!db.approvedStructureV10;}
+function evaluationValid(e,factors=db.factors){
+ return !!e&&Array.isArray(factors)&&factors.length>0&&factors.every(f=>{const g=e.grades?.[f.id];return !!g&&(g.grade==='N/A'||f.levels?.some(l=>l.grade===g.grade&&Number.isFinite(Number(l.points))&&Number(l.points)>0));})&&Number.isFinite(Number(e.total))&&Number(e.total)>0;
+}
+function validActiveEvaluations(){const active=activeJobNames();return (db.evaluations||[]).filter(e=>active.has(cargoKey(e.cargo))&&evaluationValid(e));}
+function classifyPoints(points,rows){
+ const p=Number(points);if(!Number.isFinite(p)||p<=0||!Array.isArray(rows))return null;
+ return rows.find((r,i)=>p>=Number(r.min)&&(i===rows.length-1?p<=Number(r.max):p<Number(r.max)))||null;
+}
+function classCalculation(vals,q){
+ if(!vals.length)return {error:'Conclua avaliações válidas com pontuação positiva.'};
+ const min=Math.min(...vals),max=Math.max(...vals);
+ if(!Number.isFinite(q)||q<=1)return {error:'Informe uma razão de progressão positiva.'};
+ const coef=Math.sqrt(q),n=Math.log(max/min)/Math.log(q)+1;
+ const required=Math.max(1,Math.ceil(Math.log(max/min)/Math.log(q)-0.5)+1);
+ if(!Number.isFinite(required)||required>100)return {error:`São necessárias ${Number.isFinite(required)?required:'mais de 100'} classes. Aumente a razão de progressão (limite: 100).`,required};
+ const rows=[];
+ for(let i=0;i<required;i++){
+  const midPoint=min*Math.pow(q,i),lower=i?rows[i-1].max:midPoint/coef,upper=midPoint*coef;
+  rows.push({class:i+1,min:lower,midPoint,max:upper});
+ }
+ // No caso de erro de precisão no último limite, gerar mais uma classe, sem extrapolar 100.
+ if(rows.at(-1).max<max){if(rows.length===100)return {error:'A estrutura excede 100 classes. Aumente a razão.'};const midPoint=min*Math.pow(q,rows.length);rows.push({class:rows.length+1,min:rows.at(-1).max,midPoint,max:midPoint*coef});}
+ if(vals.some(v=>!classifyPoints(v,rows)))return {error:'Há pontuações fora das faixas calculadas.'};
+ return {min,max,q,n,nRound:rows.length,qCalc:q,amp:q-1,coef,rows,nPlanilha:n};
+}
+function currentClassCalculation(q=Number(db.settings.classProgression??1.15)){if(!Number.isFinite(factorWeightTotal())||Math.abs(factorWeightTotal()-1)>0.000001)return {error:"Complete os pesos dos fatores até 100% antes de gerar classes."};return classCalculation(validActiveEvaluations().map(e=>Number(e.total)),q);}
+function pointClassCalc(){if(legacyApproved())return legacy_pointClassCalc();if(db.implementationLocked&&db.approvedStructureV10)return db.approvedStructureV10.classes;const c=currentClassCalculation();return c.error?null:c;}
+function klass(total){if(legacyApproved())return legacy_klass(total);return classifyPoints(total,pointClassCalc()?.rows);}
+function classForProposedJob(job){if(legacyApproved())return legacy_classForProposedJob(job);const e=validActiveEvaluations().find(x=>cargoKey(x.cargo)===cargoKey(job));return e?klass(e.total):null;}
+function marketAnalysisData(){
+ if(legacyApproved())return legacy_marketAnalysisData();
+ const source=db.marketAnalysis?.source||'mean',pc=pointClassCalc(),evs=validActiveEvaluations();
+ return (db.research||[]).flatMap(r=>{const e=evs.find(e=>cargoKey(e.cargo)===cargoKey(r.cargo));const st=researchStats(r.marketValues||[]),y=source==='median'?st.median:st.mean;const row=e&&classifyPoints(e.total,pc?.rows);return row&&Number.isFinite(y)&&y>0?[{cargo:r.cargo,points:Number(e.total),classNo:row.class,y}]:[];}).sort((a,b)=>a.points-b.points);
+}
+function rawSalaryStructure(key,models=calcMarketModels(),pc=pointClassCalc()){
+ const model=models[key];if(!pc?.rows?.length||!model)return null;
+ const amp=Number(db.settings.salaryAmplitude??0),count=Number(db.settings.salarySteps??10),modelStep=Number(db.settings.modelSalaryStep??1);
+ if(!Number.isFinite(amp)||amp<0||!Number.isInteger(count)||count<5||count>30||!Number.isInteger(modelStep)||modelStep<1||modelStep>count)return null;
+ return {model:key,stepCount:count,modelStep,rows:pc.rows.map(r=>{const base=model.predict(r.midPoint);return {...r,point:r.midPoint,marketBase:base,steps:Array.from({length:count},(_,i)=>base*Math.pow(1+amp,i+1-modelStep))};})};
+}
+function salaryModelIssues(st,model){
+ if(!st||!model)return ['Estrutura/modelo indisponível: revise avaliação, classes, pesquisa e parâmetros.'];
+ const issues=[];if(!Number.isFinite(model.r2))issues.push('R² inválido.');if((model.b??model.B)<0)issues.push('Curva salarial decrescente.');
+ st.rows.forEach((r,i)=>{if(!Number.isFinite(r.marketBase)||r.marketBase<=0)issues.push(`Classe ${r.class}: salário modelo inválido (${r.marketBase}).`);if(i&&r.marketBase<st.rows[i-1].marketBase)issues.push(`Classe ${r.class}: salário modelo inferior ao da classe anterior.`);r.steps.forEach((v,j)=>{if(!Number.isFinite(v)||v<=0)issues.push(`Classe ${r.class}, Step ${j+1}: salário inválido (${v}).`);if(j&&v<r.steps[j-1])issues.push(`Classe ${r.class}, Step ${j+1}: progressão decrescente.`);});});return issues;
+}
+function salaryStructure(){
+ if(legacyApproved())return legacy_salaryStructure();if(db.implementationLocked&&db.approvedStructureV10)return db.approvedStructureV10.salary;
+ const key=db.marketAnalysis?.selectedModel||'exponential',models=calcMarketModels(),st=rawSalaryStructure(key,models);return salaryModelIssues(st,models[key]).length?null:st;
+}
+function salaryFloorIssues(st=salaryStructure()){
+ const floor=Number(db.settings.salaryFloor||0);if(!(floor>0)||!st)return [];
+ return st.rows.flatMap(r=>r.steps.flatMap((v,i)=>v<floor?[`Classe ${r.class}, Step ${i+1}: ${brl(v)} abaixo do piso de ${brl(floor)}`]:[]));
+}
+function revisionNotice(title,items,warning=false){return items.length?`<div class="notice" style="margin-bottom:14px;background:${warning?'var(--amber-bg)':'var(--red-bg)'};color:${warning?'#76551d':'#8d3c3c'}"><b>${esc(title)}</b><div>${items.map(esc).join('<br>')}</div></div>`:'';}
+function setSalaryFloor(value){if(db.implementationLocked)return;const n=value.trim()===''?0:Number(value);if(!Number.isFinite(n)||n<0){alert('Informe um piso válido ou deixe em branco.');renderSettings();return;}db.settings.salaryFloor=n;saveDb();renderSettings();}
+function syncRevisedCalculations(){
+ if(db.implementationLocked)return;
+ ensureResearchStructure();
+ const active=activeJobNames();(db.evaluations||[]).filter(e=>active.has(cargoKey(e.cargo))).forEach(recomputeEvaluation);
+ (db.research||[]).forEach(r=>{if(!active.has(cargoKey(r.cargo)))return;const e=db.evaluations.find(e=>cargoKey(e.cargo)===cargoKey(r.cargo));r.points=evaluationValid(e)?e.total:0;});
+ if((db.employees||[]).some(e=>e.proposedJob)){const st=salaryStructure();db.employees.forEach(e=>{if(e.proposedJob)recalculateFrameworkRecord(e,true,st);});}
+}
+function frameworkInvalid(e){return !!e.proposedJob&&(!e.class||e.step==null||e.frameworkReviewRequired||!Number.isFinite(Number(e.newSalary))||Number(e.newSalary)<Number(e.currentSalary));}
+function frameworkNote(i,value){if(db.implementationLocked)return;const e=db.employees[i];if(!e||e.step!==0||e.frameworkReviewRequired)return;e.manualSalaryNote=String(value||'').trim();saveDb();}
+function frameworkIndicators(){const arr=db.employees||[],valid=arr.filter(e=>e.proposedJob&&(db.implementationLocked||!frameworkInvalid(e)));return {monthly:valid.reduce((s,e)=>s+Number(e.impact||0),0),increase:valid.filter(e=>e.impact>0).length,unchanged:valid.filter(e=>Math.abs(Number(e.impact||0))<1e-9).length,above:valid.filter(e=>e.step===0).length,pending:arr.length-valid.length};}
+
+function legacy_klass(total){const generated=salaryStructure();const list=generated?.rows?.length?generated.rows:db.classes;return list.find((c,i)=>total>=Number(c.min??-Infinity)&&(i===list.length-1?total<=Number(c.max??Infinity):total<Number(c.max??Infinity)))||list.slice().sort((a,b)=>a.midPoint-b.midPoint).find(c=>total<=c.midPoint)||list.at(-1)}
 function statusBadge(s){const z=(s||'').toLowerCase();const cl=z.includes('concl')?'badge-green':z.includes('revis')?'badge-purple':z.includes('andamento')?'badge-amber':'badge-red';return `<span class="badge ${cl}">${esc(s||'Pendente')}</span>`}
 const meta={dashboard:['Dashboard','Visão geral da estrutura de cargos e salários por pontos','⌂'],registrations:['Cadastros','Cadastros básicos utilizados em todo o sistema','▦'],jobs:['Cadastro de Cargo','Cadastre o cargo desejado','▣'],jobdescriptions:['Descrição de Cargos','Responsabilidades, requisitos e competências de cada cargo','▤'],factors:['Fatores de Avaliação','Cadastro e configuração dos graus dos fatores de avaliação','◆'],evaluation:['Avaliação por Pontos','Avalie cada cargo e calcule automaticamente sua pontuação','★'],classification:['Classificação de Cargos','Ranking dos cargos por pontuação e classe','≡'],research:['Pesquisa Salarial','Preenchimento das referências de mercado e análise estatística por cargo','⌕'],classes:['Classes Salariais','Progressão geométrica e classificação dos cargos por pontuação','◫'],marketanalysis:['Análise de Mercado','Compare a equação da reta e o mercado exponencial antes de gerar a tabela salarial','⌁'],salarytable:['Tabela Salarial/Classes','Valores por classe e step da estrutura salarial','▦'],salarytablejobs:['Tabela Salarial/Cargos','Visualização da tabela salarial aplicada a cada cargo existente','▤'],employees:['Colaboradores','Base de colaboradores utilizada no enquadramento','♙'],framework:['Enquadramento','Recomendação de classe, step e novo salário','↗'],orgchart:['Organograma','Estrutura hierárquica automática baseada nas descrições de cargos','⌘'],architecture:['Arquitetura de Cargos','Trilhas de carreira de gestão e especialista','⌘'],settings:['Parâmetros','Configurações, backup e restauração do sistema','⚙']};
 const RESEARCH_DEPENDENT_PAGES=new Set(['classes','marketanalysis','salarytable','salarytablejobs','framework']);
-function researchReferenceCount(r){return (Array.isArray(r?.marketValues)?r.marketValues:[]).filter(v=>Number(v)>0).length}
+function researchReferenceCount(r){return (Array.isArray(r?.marketValues)?r.marketValues:[]).filter(v=>Number.isFinite(Number(v))&&Number(v)>0).length}
 function researchActiveRecords(){ensureResearchStructure();const active=activeJobNames();return (db.research||[]).filter(r=>active.has(cargoKey(r.cargo)))}
 function currentResearchCargoKeys(){return Array.from(activeJobNames()).sort()}
 function isResearchFinalized(){
@@ -1460,7 +1531,10 @@ function showResearchLockedPopup(page){
 function nav(page){if(RESEARCH_DEPENDENT_PAGES.has(page)&&!isResearchFinalized()){showResearchLockedPopup(page);return}document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.page===page));document.getElementById('page-'+page).classList.add('active');const m=meta[page]||['RH Performa','','•'];pageTitle.textContent=m[0];pageSubtitle.textContent=m[1];pageIcon.textContent=m[2];render(page);sidebar.classList.remove('open');window.scrollTo({top:0,behavior:'smooth'})}
 document.querySelectorAll('.nav-item').forEach(b=>b.onclick=()=>nav(b.dataset.page));mobileMenu.onclick=()=>sidebar.classList.toggle('open');
 function render(page){
+ if(!db.implementationLocked)syncRevisedCalculations();
  ({dashboard:renderDashboard,registrations:renderRegistrations,jobs:renderJobs,jobdescriptions:renderJobDescriptions,factors:renderFactors,evaluation:renderEvaluation,classification:renderClassification,research:renderResearch,classes:renderClasses,marketanalysis:renderMarketAnalysis,salarytable:renderSalaryTable,salarytablejobs:renderSalaryTableJobs,employees:renderEmployees,framework:renderFramework,orgchart:renderOrgChart,architecture:renderArchitecture,settings:renderSettings}[page]||(()=>{}))();
+ if(!db.implementationLocked&&['dashboard','classes','marketanalysis','salarytable','salarytablejobs','framework'].includes(page)){const el=document.getElementById('page-'+page),pending=evaluationCargos().filter(c=>!evaluationValid(evaluationRecord(c.cargo))).map(c=>c.cargo);if(el&&pending.length)el.insertAdjacentHTML('afterbegin',revisionNotice('Estrutura provisória — avaliações pendentes. Revise Avaliação, Classes, Análise de Mercado, Tabela e Enquadramento',pending));}
+ if(legacyApproved()){const el=document.getElementById('page-'+page);if(el)el.insertAdjacentHTML('afterbegin',revisionNotice('Projeto anterior finalizado — resultados preservados',['Reabra a Implantação explicitamente para aplicar as novas validações. Revise a estrutura antes de aprovar novamente.'],true));}
  applyImplementationLockState(page);
  updateImplementationFinalizeButton();
  updateResearchFinalizeNavState();
@@ -1846,13 +1920,13 @@ function selectMgmtJobDescription(v){try{window.mgmtJobDescSelected=decodeURICom
 function renderMgmtJobDescriptions(){renderJobDescriptionEditor('mgmt-page-jobdescriptions',true)}
 
 function renderDashboard(){
- const implantationImpactMonthly=(db.employees||[]).reduce((s,e)=>s+Math.max(0,Number(e.impact||0)),0);
+ const implantationImpactMonthly=frameworkIndicators().monthly;
  const implantationChargesPct=Math.max(0,Number(db.settings?.frameworkChargesPct||0));
  const implantationImpactMonthlyCharges=implantationImpactMonthly*(1+implantationChargesPct/100);
  const implantationImpactAnnual=implantationImpactMonthly*12;
  const implantationImpactAnnualCharges=implantationImpactMonthlyCharges*12;
  const implantationChargesLabel=implantationChargesPct.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
-const active=activeJobNames(),activeJobs=db.jobs.filter(j=>!jobIsDiscontinued(j)),activeEvaluations=db.evaluations.filter(e=>active.has(cargoKey(e.cargo))),evald=activeEvaluations.length,avg=evald?activeEvaluations.reduce((s,x)=>s+x.total,0)/evald:0;const impact=db.employees.reduce((s,x)=>s+Number(x.impact||0),0);const evaluatedSet=new Set(db.evaluations.map(x=>x.cargo));const pending=activeJobs.filter(j=>!evaluatedSet.has(j.proposed)&&!evaluatedSet.has(j.current)).length;const dist={};activeEvaluations.forEach(e=>{const c=klass(e.total)?.class||'-';dist[c]=(dist[c]||0)+1});const max=Math.max(1,...Object.values(dist));document.getElementById('page-dashboard').innerHTML=`<div class="grid kpis"><div class="card kpi"><div class="kpi-label">CARGOS CADASTRADOS</div><div class="kpi-value">${activeJobs.length}</div><div class="kpi-foot">Estrutura atual importada</div></div><div class="card kpi"><div class="kpi-label">CARGOS AVALIADOS</div><div class="kpi-value">${evald}</div><div class="kpi-foot">${pending} cargo(s) sem avaliação correspondente</div></div><div class="card kpi"><div class="kpi-label">PONTUAÇÃO MÉDIA</div><div class="kpi-value">${n1(avg)}</div><div class="kpi-foot">${db.classes.length?`Escala atual: ${Math.min(...db.classes.map(c=>c.min||0))} a ${Math.max(...db.classes.map(c=>c.max||0))} pontos`:'Nenhuma classe calculada'}</div></div></div>
+const active=activeJobNames(),activeJobs=db.jobs.filter(j=>!jobIsDiscontinued(j)),activeEvaluations=db.implementationLocked?db.evaluations.filter(e=>active.has(cargoKey(e.cargo))):validActiveEvaluations(),evald=activeEvaluations.length,avg=evald?activeEvaluations.reduce((s,x)=>s+x.total,0)/evald:0;const impact=db.employees.reduce((s,x)=>s+Number(x.impact||0),0);const evaluatedSet=new Set(activeEvaluations.map(x=>x.cargo));const pending=activeJobs.filter(j=>!evaluatedSet.has(j.proposed)&&!evaluatedSet.has(j.current)).length;const dist={};activeEvaluations.forEach(e=>{const c=klass(e.total)?.class||'-';dist[c]=(dist[c]||0)+1});const max=Math.max(1,...Object.values(dist));document.getElementById('page-dashboard').innerHTML=`<div class="grid kpis"><div class="card kpi"><div class="kpi-label">CARGOS CADASTRADOS</div><div class="kpi-value">${activeJobs.length}</div><div class="kpi-foot">Estrutura atual importada</div></div><div class="card kpi"><div class="kpi-label">CARGOS AVALIADOS</div><div class="kpi-value">${evald}</div><div class="kpi-foot">${pending} cargo(s) sem avaliação correspondente</div></div><div class="card kpi"><div class="kpi-label">PONTUAÇÃO MÉDIA</div><div class="kpi-value">${n1(avg)}</div><div class="kpi-foot">${db.classes.length?`Escala atual: ${Math.min(...db.classes.map(c=>c.min||0))} a ${Math.max(...db.classes.map(c=>c.max||0))} pontos`:'Nenhuma classe calculada'}</div></div></div>
  <div class="grid kpis" style="margin-top:0">
    <div class="card kpi">
      <div class="kpi-label">IMPACTO MENSAL · SEM ENCARGOS</div>
@@ -1867,7 +1941,7 @@ const active=activeJobNames(),activeJobs=db.jobs.filter(j=>!jobIsDiscontinued(j)
    <div class="card kpi">
      <div class="kpi-label">IMPACTO ANUAL (12x)<br>SEM ENCARGOS</div>
      <div class="kpi-value" style="font-size:22px;white-space:nowrap">${brl(implantationImpactAnnual)}</div>
-     <div class="kpi-foot">Impacto mensal × 12</div>
+     <div class="kpi-foot">Estimativa: impacto mensal × 12</div>
    </div>
    <div class="card kpi">
      <div class="kpi-label">IMPACTO ANUAL (12x)<br>COM ENCARGOS</div>
@@ -2037,19 +2111,21 @@ function saveFactorRegistration(){
  if(!name)return alert('Informe o nome do fator.');if(!(weight>0))return alert('Informe um peso maior que zero.');if(!description)return alert('Informe o conceito do fator.');if(count<2||count>10)return alert('A quantidade de graus deve ficar entre 2 e 10.');if(labels.some(x=>!x))return alert(`Preencha todos os ${count} graus (${grades.join(', ')}).`);
  const edit=window.editFactorIndex>=0?window.editFactorIndex:-1,total=factorWeightTotal(edit)+weight;if(total>1.0000001)return alert('A soma dos pesos não pode ultrapassar 100%.');
  const points=factorPoints(weight,count),old=edit>=0?db.factors[edit]:null,id=old?.id||uid('fator');const factor={id,name,weight,min:points[0],max:points[points.length-1],description,levels:grades.map((g,i)=>({grade:g,label:labels[i],points:points[i]}))};
- if(edit>=0){db.factors[edit]=factor;(db.evaluations||[]).forEach(e=>{const saved=e.grades?.[id];if(!saved)return;const newLevel=factor.levels.find(l=>String(l.grade)===String(saved.grade));if(newLevel)saved.points=Number(newLevel.points||0);else delete e.grades[id]})}else db.factors.push(factor);
- saveDb();window.editFactorIndex=-1;window.factorDraftLabels={};closeModal();renderFactors();toast(edit>=0?'Fator atualizado':'Fator cadastrado');
+ if(edit>=0){db.factors[edit]=factor;let review=0;(db.evaluations||[]).forEach(e=>{if(!activeJobNames().has(cargoKey(e.cargo)))return;const saved=e.grades?.[id];if(!saved)return;const newLevel=factor.levels.find(l=>String(l.grade)===String(saved.grade));const oldLevel=old.levels?.find(l=>l.grade===saved.grade);if(old.description!==description||old.name!==name||(saved.grade!=='N/A'&&(!newLevel||newLevel.label!==oldLevel?.label))){delete e.grades[id];review++;}else if(saved.grade==='N/A')saved.points=0;else saved.points=Number(newLevel.points);});if(review)alert(`${review} avaliação(ões) precisam ser revistas devido à alteração do significado dos fatores/graus. Confira Avaliação, Classes, Análise de Mercado, Tabela e Enquadramento.`);}else db.factors.push(factor);
+ saveDb();window.editFactorIndex=-1;window.factorDraftLabels={};closeModal();renderFactors();toast(edit>=0?'Fator atualizado — revise avaliação e estrutura salarial':'Fator cadastrado — complete as avaliações');
 }
 function editFactorRegistration(i){openFactorRegistrationModal(i)}
 function cancelFactorEdit(){closeModal()}
-function deleteFactorRegistration(i){const f=db.factors[i];if(!f)return;if(confirm(`Excluir o fator "${f.name}"?`)){db.factors.splice(i,1);saveDb();window.editFactorIndex=-1;renderFactors();toast('Fator excluído')}}
+function deleteFactorRegistration(i){const f=db.factors[i];if(!f)return;if(confirm(`Excluir o fator "${f.name}"?`)){db.factors.splice(i,1);saveDb();window.editFactorIndex=-1;renderFactors();toast('Fator excluído — revise avaliação e estrutura salarial')}}
 function jobDisplayName(j){return String((j&&((j.proposed||'').trim()||(j.current||'').trim()))||'')}
 function jobIsDiscontinued(j){return !!(j&&j.discontinued)}
 function activeJobNames(){return new Set((db.jobs||[]).filter(j=>!jobIsDiscontinued(j)).map(j=>cargoKey(jobDisplayName(j))).filter(Boolean))}
 function cleanupOrphanJobData(){
  const active=activeJobNames();
- if(Array.isArray(db.evaluations)) db.evaluations=db.evaluations.filter(e=>active.has(cargoKey(e.cargo)));
- if(Array.isArray(db.research)) db.research=db.research.filter(r=>active.has(cargoKey(r.cargo)));
+ // Preservar cargos inativos; remover somente vínculos de cargos explicitamente excluídos.
+ const registered=new Set((db.jobs||[]).map(j=>cargoKey(jobDisplayName(j))));
+ if(Array.isArray(db.evaluations))db.evaluations=db.evaluations.filter(e=>registered.has(cargoKey(e.cargo)));
+ if(Array.isArray(db.research))db.research=db.research.filter(r=>registered.has(cargoKey(r.cargo)));
  if(Array.isArray(db.employees)){
    db.employees.forEach(e=>{
      if(e.proposedJob && !active.has(cargoKey(e.proposedJob))){
@@ -2264,7 +2340,7 @@ function saveJob(){
      db.employees.forEach(e=>{if(e.currentJob===oldCargo)e.currentJob=newCargo;if(e.proposedJob===oldCargo)e.proposedJob=newCargo;if(e.currentCargo===oldCargo)e.currentCargo=newCargo;if(e.proposedCargo===oldCargo)e.proposedCargo=newCargo});
    }
    db.evaluations.forEach(e=>{if(e.cargo===newCargo)e.salary=salary});
-   if(data.discontinued){db.research=db.research.filter(r=>cargoKey(r.cargo)!==cargoKey(newCargo));}
+   if(data.discontinued){/* manter referências históricas */}
    else{db.research.forEach(r=>{if(r.cargo===newCargo)r.currentSalary=salary});}
    window.editJobIndex=-1;cleanupOrphanJobData();refreshResearchSalaryAverages();saveDb();closeModal();renderJobs();toast('Cargo atualizado');
  }else{
@@ -2282,6 +2358,7 @@ function closeModal(){modal.classList.remove('open')}modal.onclick=e=>{if(e.targ
 
 function implementationValidationIssues(){
  const issues=[];
+ if(!db.implementationLocked)syncRevisedCalculations();
  if(!isResearchFinalized())issues.push('Pesquisa Salarial não finalizada.');
  const activeJobs=(db.jobs||[]).filter(j=>!jobIsDiscontinued(j));
 
@@ -2293,11 +2370,12 @@ function implementationValidationIssues(){
    issues.push('Cadastre pelo menos um fator de avaliação.');
  }else{
    const total=factorWeightTotal();
-   if(Math.abs(total-1)>0.000001) issues.push(`Complete os pesos dos fatores até 100%. Atualmente estão em ${(total*100).toLocaleString('pt-BR',{maximumFractionDigits:2})}%.`);
+   if(!Number.isFinite(total)||Math.abs(total-1)>0.000001) issues.push(`Complete os pesos dos fatores até 100%. Atualmente estão em ${(total*100).toLocaleString('pt-BR',{maximumFractionDigits:2})}%.`);
    db.factors.forEach(f=>{
+     if(!Number.isFinite(Number(f.weight))||Number(f.weight)<=0||f.levels?.some(l=>!Number.isFinite(Number(l.points))||Number(l.points)<=0))issues.push(`Peso ou graus inválidos: ${f.name}.`);
      if(!String(f.name||'').trim()) issues.push('Existe fator de avaliação sem nome.');
      if(!String(f.description||'').trim()) issues.push(`Preencha o conceito do fator "${f.name||'sem nome'}".`);
-     if(!Array.isArray(f.levels)||f.levels.length<2) issues.push(`O fator "${f.name||'sem nome'}" precisa ter pelo menos 2 graus.`);
+     if(!Array.isArray(f.levels)||f.levels.length<2||f.levels.length>10||new Set(f.levels.map(l=>l.grade)).size!==f.levels.length) issues.push(`O fator "${f.name||'sem nome'}" precisa ter pelo menos 2 graus.`);
      else if(f.levels.some(l=>!String(l.label||'').trim())) issues.push(`Preencha a descrição de todos os graus do fator "${f.name||'sem nome'}".`);
    });
  }
@@ -2305,12 +2383,14 @@ function implementationValidationIssues(){
  if(activeJobs.length && db.factors?.length){
    activeJobs.forEach(j=>{
      const cargo=jobDisplayName(j);
+     if(!String(j.status||'').toLowerCase().includes('conclu'))issues.push(`Descrição de cargo pendente: ${cargo}.`);
      const e=evaluationRecord(cargo,false);
      if(!e){
        issues.push(`Avalie o cargo "${cargo}" em todos os fatores.`);
      }else{
        const missing=db.factors.filter(f=>!e.grades?.[f.id]);
        if(missing.length) issues.push(`Complete a avaliação do cargo "${cargo}" nos fatores: ${missing.map(f=>f.name).join(', ')}.`);
+       if(!evaluationValid(e))issues.push(`Avaliação inválida ou incompleta: ${cargo} (total positivo obrigatório).`);
      }
    });
  }
@@ -2332,19 +2412,22 @@ function implementationValidationIssues(){
 
  const pc=pointClassCalc();
  if(activeJobs.length && !pc?.rows?.length){
-   issues.push('As Classes Salariais ainda não foram geradas.');
+   issues.push(currentClassCalculation().error||'As Classes Salariais ainda não foram geradas.');
  }
 
  const salary=salaryStructure();
+ if(!db.implementationLocked){const key=db.marketAnalysis?.selectedModel||'exponential';issues.push(...salaryModelIssues(rawSalaryStructure(key,market),market[key]));for(const j of activeJobs)if(!classForProposedJob(jobDisplayName(j)))issues.push(`Cargo sem cobertura de classe: ${jobDisplayName(j)}.`);}
  if(activeJobs.length && !salary?.rows?.length){
    issues.push('A Tabela Salarial ainda não foi gerada. Conclua a análise de mercado e selecione o modelo.');
  }
 
  if(Array.isArray(db.employees) && db.employees.length){
    db.employees.forEach(e=>{
+     if(!e.proposedJob||frameworkInvalid(e))issues.push(`Revise o enquadramento de ${e.name||'sem nome'}.`);
+     if(e.step===0&&!String(e.manualSalaryNote||'').trim())issues.push(`Justificativa obrigatória do Step 0: ${e.name}.`);
      if(!String(e.name||'').trim()) issues.push('Existe colaborador sem nome preenchido.');
      if(!String(e.currentJob||'').trim()) issues.push(`Informe o cargo atual do colaborador "${e.name||'sem nome'}".`);
-     if(!(Number(e.currentSalary)>0)) issues.push(`Informe o salário base do colaborador "${e.name||'sem nome'}".`);
+     if(!Number.isFinite(Number(e.currentSalary))||!(Number(e.currentSalary)>0)) issues.push(`Informe o salário base do colaborador "${e.name||'sem nome'}".`);
      if(!String(e.admission||'').trim()) issues.push(`Informe a data de admissão do colaborador "${e.name||'sem nome'}".`);
      if(!String(e.contractModel||'').trim()) issues.push(`Informe o modelo de contrato do colaborador "${e.name||'sem nome'}".`);
    });
@@ -2382,12 +2465,14 @@ function requestFinalizeImplementation(){
  const issues=implementationValidationIssues();
  if(issues.length){showImplementationIssues(issues);return;}
  modalBody.innerHTML=`<div class="section-title"><div><h3>Finalizar implantação de Cargos e Salários</h3><p>Confirme a conclusão desta etapa.</p></div><button class="btn btn-secondary btn-sm" onclick="closeModal()">✕</button></div>
- <div class="notice" style="line-height:1.65"><b>Atenção:</b> ao continuar, estaremos finalizando o processo de implantação de Cargos e Salários. Todos os dados desta implantação ficarão bloqueados para edição e permanecerão disponíveis apenas para consulta.</div>
+ <div class="notice" style="line-height:1.65"><b>Atenção:</b> ao continuar, estaremos finalizando o processo de implantação de Cargos e Salários. Todos os dados desta implantação ficarão bloqueados para edição e permanecerão disponíveis apenas para consulta.</div>${revisionNotice("Alerta não impeditivo: piso salarial",salaryFloorIssues(),true)}
  <div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">Não</button><button class="btn btn-primary" onclick="confirmFinalizeImplementation()">Sim, finalizar implantação</button></div>`;
  modal.classList.add('open');
 }
 
 function confirmFinalizeImplementation(){
+ if(db.implementationLocked)return;const issues=implementationValidationIssues();if(issues.length){showImplementationIssues(issues);return;}
+ db.approvedStructureV10={classes:structuredClone(pointClassCalc()),salary:structuredClone(salaryStructure())};
  db.implementationLocked=true;
  db.implementationLockedAt=new Date().toISOString();
  createManagementSnapshot(false);
@@ -2407,6 +2492,7 @@ function requestReopenImplementation(){
 }
 
 function confirmReopenImplementation(){
+ if(db.implementationLocked&&(db.management?.snapshotMeta?.createdAt||db.management?.jobs?.length||db.management?.employees?.length||db.management?.salaryYears?.length)&&!db.management.approvedMethodV10){db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:salaryTableCreationYear(),signature:structuredClone(mgmtImplementationSignature())};}
  db.implementationLocked=false;
  db.implementationReopenedAt=new Date().toISOString();
  saveDb();closeModal();updateImplementationFinalizeButton();updatePortalManagementState();
@@ -2497,13 +2583,15 @@ function evaluationCargos(){
  return [...map.values()].sort((a,b)=>a.cargo.localeCompare(b.cargo,'pt-BR'));
 }
 function evaluationRecord(cargo,create=false){
- let e=db.evaluations.find(x=>x.cargo===cargo);
+ let e=db.evaluations.find(x=>cargoKey(x.cargo)===cargoKey(cargo));
  if(!e&&create){const job=db.jobs.find(j=>(j.proposed||j.current)===cargo);e={cargo,salary:jobAverageSalary(job||{}),grades:{},total:0};db.evaluations.push(e)}
  return e;
 }
 function recomputeEvaluation(e){
- e.total=db.factors.reduce((sum,f)=>sum+Number(e.grades?.[f.id]?.points||0),0);
- return e.total;
+ if(db.implementationLocked)return e.total;
+ e.grades=e.grades||{};let total=0;
+ for(const f of db.factors){const g=e.grades[f.id];if(!g)continue;if(g.grade==='N/A'){g.points=0;continue;}const l=f.levels?.find(l=>l.grade===g.grade);if(!l||!Number.isFinite(Number(l.points))||Number(l.points)<=0){delete e.grades[f.id];continue;}g.points=Number(l.points);total+=g.points;}
+ e.total=total;return total;
 }
 function factorCompletedCount(factor){return evaluationCargos().filter(c=>evaluationRecord(c.cargo)?.grades?.[factor.id]).length}
 function renderEvaluation(){
@@ -2513,10 +2601,12 @@ function renderEvaluation(){
  const currentId=(window.activeEvalFactor&&db.factors.some(f=>f.id===window.activeEvalFactor))?window.activeEvalFactor:db.factors[0].id;
  window.activeEvalFactor=currentId;
  const cargos=evaluationCargos();
- const completedAll=cargos.filter(c=>{const e=evaluationRecord(c.cargo);return e&&db.factors.every(f=>e.grades?.[f.id])}).length;
+ const completedAll=cargos.filter(c=>{const e=evaluationRecord(c.cargo);return db.implementationLocked?e&&db.factors.every(f=>e.grades?.[f.id]):evaluationValid(e)}).length;
  el.innerHTML=`<div class="card" style="margin-bottom:14px"><div class="section-title" style="margin-bottom:10px"><div><h2>Avaliação dos cargos por fator</h2><p>Preencha um fator de cada vez. Cada aba abaixo corresponde a um fator cadastrado. Quando o fator não se aplicar ao cargo, selecione “Não se aplica”, que atribui 0 pontos.</p></div><div class="eval-save-state"><span class="eval-save-dot"></span>As alterações são salvas automaticamente</div></div><div class="eval-tabs">${db.factors.map(f=>`<button class="eval-tab ${f.id===currentId?'active':''}" onclick="setEvaluationFactor('${esc(f.id)}')">${esc(f.name)} <span style="opacity:.75;font-size:10px">${factorCompletedCount(f)}/${cargos.length}</span></button>`).join('')}</div><div style="display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted)"><span class="badge badge-purple">${completedAll}/${cargos.length} cargos completos</span><span>Um cargo é considerado completo quando possui grau selecionado em todos os fatores.</span></div></div><div id="evaluationFactorContent"></div>`;
  renderEvaluationFactor(currentId);
+ if(!db.implementationLocked){el.insertAdjacentHTML('afterbegin','<div id="evaluationPendingV10"></div>');updateEvaluationPendingV10();}
 }
+function updateEvaluationPendingV10(){const el=document.getElementById('evaluationPendingV10');if(el&&!db.implementationLocked)el.innerHTML=revisionNotice('Avaliações pendentes/inválidas — revise os fatores e graus',evaluationCargos().filter(c=>!evaluationValid(evaluationRecord(c.cargo))).map(c=>c.cargo));}
 function setEvaluationFactor(id){window.activeEvalFactor=id;renderEvaluation()}
 function renderEvaluationFactor(id){
  const factor=db.factors.find(f=>f.id===id);if(!factor)return;
@@ -2540,14 +2630,14 @@ function setCargoFactorGrade(encodedCargo,factorId,levelIndex,sourceEl){
  const cargo=decodeURIComponent(encodedCargo),factor=db.factors.find(f=>f.id===factorId);if(!factor)return;
  const e=evaluationRecord(cargo,true);e.grades=e.grades||{};
  if(levelIndex===''){delete e.grades[factorId]}else if(levelIndex==='NA'){e.grades[factorId]={grade:'N/A',points:0}}else{const l=factor.levels[Number(levelIndex)];if(l)e.grades[factorId]={grade:l.grade,points:Number(l.points||0)}}
- recomputeEvaluation(e);saveDb();
+ recomputeEvaluation(e);saveDb();updateEvaluationPendingV10();
  const row=sourceEl.closest('tr'),box=row?.querySelector('.eval-point-box');const isNA=levelIndex==='NA',chosen=(levelIndex===''||isNA)?null:factor.levels[Number(levelIndex)];
  if(box){box.textContent=isNA?'0 pts':chosen?formatPoints(chosen.points)+' pts':'—';box.classList.toggle('empty',levelIndex==='')}
  // atualiza apenas os contadores, preservando foco/rolagem
  const tabs=[...document.querySelectorAll('.eval-tab')],idx=db.factors.findIndex(f=>f.id===factorId);if(tabs[idx])tabs[idx].querySelector('span').textContent=`${factorCompletedCount(factor)}/${evaluationCargos().length}`;
  const mini=document.querySelector('#evaluationFactorContent .eval-mini:nth-child(3) strong');if(mini)mini.textContent=`${factorCompletedCount(factor)}/${evaluationCargos().length}`;
 }
-function renderClassification(){const active=activeJobNames();const rows=db.evaluations.filter(e=>active.has(cargoKey(e.cargo))).slice().sort((a,b)=>{const diff=roundedPoints(a.total)-roundedPoints(b.total);return diff||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')});document.getElementById('page-classification').innerHTML=`<div class="card"><div class="section-title"><div><h2>Classificação em ordem</h2><p>Ranking dos cargos do menor para o maior total de pontos, com pontuação arredondada.</p></div><button class="btn btn-secondary" onclick="exportCsv('classification')">⇩ Exportar CSV</button></div><div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>Cargo</th><th class="num">Pontos</th></tr></thead><tbody>${rows.map((e,i)=>`<tr><td>${i+1}</td><td><b>${esc(e.cargo)}</b></td><td class="num"><b>${roundedPoints(e.total)}</b></td></tr>`).join('')}</tbody></table></div></div>`}
+function renderClassification(){const active=activeJobNames();const rows=db.evaluations.filter(e=>active.has(cargoKey(e.cargo))).slice().sort((a,b)=>{const diff=Number(a.total)-Number(b.total);return diff||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')});document.getElementById('page-classification').innerHTML=`<div class="card"><div class="section-title"><div><h2>Classificação em ordem</h2><p>Ranking pela pontuação original. O arredondamento é apenas visual; avaliações incompletas ou zeradas não recebem classe.</p></div><button class="btn btn-secondary" onclick="exportCsv('classification')">⇩ Exportar CSV</button></div><div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>Cargo</th><th class="num">Pontos</th><th>Classe / situação</th></tr></thead><tbody>${rows.map((e,i)=>`<tr><td>${i+1}</td><td><b>${esc(e.cargo)}</b></td><td class="num"><b>${n1(e.total)}</b></td><td>${!db.implementationLocked&&!evaluationValid(e)?'<span class="badge badge-red">Avaliação pendente/inválida</span>':classForProposedJob(e.cargo)?.class?'Classe '+classForProposedJob(e.cargo).class:'Sem classe'}</td></tr>`).join('')}</tbody></table></div></div>`}
 function researchStats(values){
   const v=values.map(Number).filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b);
   const mean=v.length?v.reduce((a,b)=>a+b,0)/v.length:null;
@@ -2563,8 +2653,9 @@ function avgCurrentSalary(cargo,fallback=0){
   return vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:Number(fallback||0);
 }
 function refreshResearchSalaryAverages(){
-  if(!Array.isArray(db.research))return;
+  if(db.implementationLocked||!Array.isArray(db.research))return;
   db.research.forEach(r=>{
+    if(!activeJobNames().has(cargoKey(r.cargo)))return;
     // A coluna "Média do salário atual" deve refletir sempre a média dos salários
     // cadastrados no Cadastro de Cargo, nunca o primeiro salário ou um valor antigo.
     const job=jobByCargo(r.cargo);
@@ -2575,7 +2666,7 @@ function refreshResearchSalaryAverages(){
       r.currentSalary=avgCurrentSalary(r.cargo,0);
     }
     const ev=db.evaluations.find(e=>cargoKey(e.cargo)===cargoKey(r.cargo));
-    if(ev)r.points=roundedPoints(ev.total);
+    if(!db.implementationLocked&&activeJobNames().has(cargoKey(r.cargo)))r.points=evaluationValid(ev)?ev.total:0;
   });
 }
 function ensureResearchStructure(){
@@ -2592,9 +2683,9 @@ function syncResearchJobs(showToast=true){
   ensureResearchStructure();
   const cargos=[...new Set(db.jobs.filter(j=>!jobIsDiscontinued(j)).map(j=>String(jobDisplayName(j)||'').trim()).filter(Boolean))];
   const existing=new Map(db.research.map(r=>[cargoKey(r.cargo),r]));
-  cargos.forEach(cargo=>{if(!existing.has(cargoKey(cargo))){const ev=db.evaluations.find(e=>e.cargo===cargo);db.research.push({cargo,points:roundedPoints(ev?.total),currentSalary:avgCurrentSalary(cargo,0),marketValues:Array(6).fill(0),comparisons:[]})}});
+  cargos.forEach(cargo=>{if(!existing.has(cargoKey(cargo))){const ev=db.evaluations.find(e=>e.cargo===cargo);db.research.push({cargo,points:evaluationValid(ev)?ev.total:0,currentSalary:avgCurrentSalary(cargo,0),marketValues:Array(6).fill(0),comparisons:[]})}});
   const valid=new Set(cargos.map(cargoKey));
-  db.research=db.research.filter(r=>valid.has(cargoKey(r.cargo)));
+  // Manter referências de cargos inativos.
   db.research.sort((a,b)=>String(a.cargo).localeCompare(String(b.cargo),'pt-BR'));
   saveDb();renderResearch();if(showToast)toast('Cargos sincronizados com a pesquisa salarial');
 }
@@ -2684,14 +2775,14 @@ function renderResearch(preserveSearch=true){
   const money=v=>v==null||!Number.isFinite(Number(v))?'—':brl(Number(v));
   const percent=v=>v==null||!Number.isFinite(Number(v))?'—':pct(Number(v));
   const oldSearch=preserveSearch?(document.getElementById('researchSearch')?.value||''):'';
-  const rows=db.research.map((r,ri)=>({r,ri})).sort((a,b)=>String(a.r.cargo).localeCompare(String(b.r.cargo),'pt-BR'));
+  const rows=db.research.map((r,ri)=>({r,ri})).filter(({r})=>activeJobNames().has(cargoKey(r.cargo))).sort((a,b)=>String(a.r.cargo).localeCompare(String(b.r.cargo),'pt-BR'));
   const actionButton=finalized?`<button class="btn btn-secondary" onclick="openReopenResearch()">↶ Reabrir pesquisa salarial</button>`:`<button class="btn btn-primary" onclick="openFinalizeResearch()">✓ Finalizar pesquisa salarial</button>`;
   const finalizedBanner=finalized?`<div class="research-finalized-banner"><span><b>Pesquisa salarial finalizada.</b> As etapas seguintes estão liberadas. Reabra a pesquisa para realizar alterações.</span><span>${db.researchFinalizedAt?new Date(db.researchFinalizedAt).toLocaleString('pt-BR'):''}</span></div>`:'';
   document.getElementById('page-research').innerHTML=`<div class="card research-panel"><div class="research-head"><div><h2>Pesquisa salarial</h2><p>Informe as referências externas de mercado para cada cargo. Os cálculos estatísticos são atualizados automaticamente.</p></div><div class="research-actions">${actionButton}<button class="btn btn-secondary" onclick="syncResearchJobs()" ${finalized?'disabled title="Reabra a pesquisa para sincronizar cargos"':''}>Sincronizar cargos</button><button class="btn btn-secondary" onclick="exportCsv('research')">⇩ Exportar CSV</button></div></div>${finalizedBanner}<div class="research-info"><strong>Referência de mercado</strong><span>Os cargos são trazidos automaticamente do Cadastro de Cargos. Clique no nome de um mercado no cabeçalho para trocar “Mercado 1”, “Mercado 2” etc. pelo nome do site, convenção, pesquisa ou fonte utilizada.</span></div><div class="research-search"><input id="researchSearch" type="search" placeholder="Buscar cargo..." value="${esc(oldSearch)}" oninput="filterResearchRows(this.value)"></div><div class="research-table-wrap"><table class="table research-table"><thead><tr><th class="cargo-sticky">Cargo</th><th class="num current-col">Média do salário atual</th><th class="num points-col">Pontos</th>${db.researchMarketNames.map((m,i)=>`<th class="research-market-head"><span class="research-market-name" ${finalized?'':'contenteditable="true"'} spellcheck="false" title="${finalized?'Reabra a pesquisa para editar':'Clique para editar o nome da fonte'}" ${finalized?'':`onkeydown="researchMarketHeaderKey(event,${i},this)" onblur="updateResearchMarketName(${i},this)"`}>${esc(m)}</span><small>${finalized?'finalizado':'clique para editar'}</small></th>`).join('')}<th class="num research-stat-head">Média</th><th class="num research-stat-head">Mediana</th><th class="num research-stat-head">Desvio padrão</th><th class="num research-stat-head">Desvio padrão +</th><th class="num research-stat-head">Desvio padrão -</th><th class="num research-stat-head">1º quartil</th><th class="num research-stat-head">3º quartil</th><th class="num research-stat-head">% média</th><th class="num research-stat-head">% mediana</th></tr></thead><tbody id="researchBody">${rows.map(({r,ri})=>{const st=researchStats(r.marketValues);const pm=st.mean?((r.currentSalary/st.mean)-1):null;const pmed=st.median?((r.currentSalary/st.median)-1):null;return `<tr data-cargo="${esc(String(r.cargo).toLocaleLowerCase('pt-BR'))}"><td class="cargo-sticky"><b>${esc(r.cargo)}</b></td><td class="num research-computed">${money(r.currentSalary)}</td><td class="num research-computed">${n1(r.points)}</td>${r.marketValues.map((v,mi)=>`<td><input class="research-input" aria-label="${esc(db.researchMarketNames[mi])} - ${esc(r.cargo)}" type="text" inputmode="decimal" autocomplete="off" value="${researchInputValue(v)}" placeholder="R$ 0,00" ${finalized?'disabled style="background:#f6f3f7;color:#6f6270"':`onblur="updateResearchMarket(${ri},${mi},this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}"`}></td>`).join('')}<td class="num research-computed">${money(st.mean)}</td><td class="num research-computed">${money(st.median)}</td><td class="num research-computed">${money(st.std)}</td><td class="num research-computed">${money(st.stdPlus)}</td><td class="num research-computed">${money(st.stdMinus)}</td><td class="num research-computed">${money(st.q1)}</td><td class="num research-computed">${money(st.q3)}</td><td class="num"><span class="research-percent ${pm!=null&&pm>0?'positive':''}">${percent(pm)}</span></td><td class="num"><span class="research-percent ${pmed!=null&&pmed>0?'positive':''}">${percent(pmed)}</span></td></tr>`}).join('')}</tbody></table></div><div class="research-footnote">Média do salário atual: média dos salários cadastrados no Cadastro de Cargo. Desvio padrão: amostral. Desvio padrão +/−: média ± 2 desvios padrão.</div></div>`;
   if(oldSearch)filterResearchRows(oldSearch);
   updateResearchFinalizeNavState();
 }
-function pointClassCalc(){
+function legacy_pointClassCalc(){
  const active=activeJobNames();
  const vals=(db.evaluations||[])
    .filter(e=>active.has(cargoKey(e.cargo)))
@@ -2731,7 +2822,8 @@ function pointClassCalc(){
 function savePointClassProgression(){
  const el=document.getElementById('pointClassProgression');
  const p=Number(el?.value||0);
- if(!(p>0))return alert('Informe uma razão de progressão maior que 0%.');
+ if(!Number.isFinite(p)||!(p>0))return alert('Informe uma razão de progressão maior que 0%.');
+ const candidate=currentClassCalculation(1+p/100);if(candidate.error)return alert(candidate.error);
  db.settings.classProgression=1+(p/100);
  saveDb();renderClasses();toast('Razão de progressão atualizada');
 }
@@ -2743,19 +2835,19 @@ function renderClasses(){
  <div class="grid split" style="align-items:start">
   <div class="card">
    <div class="section-title"><div><h2>Parâmetros das classes</h2><p>Progressão geométrica aplicada à pontuação dos cargos avaliados.</p></div></div>
-   ${empty?`<div class="notice">Ainda não há pontuações de cargos disponíveis. Finalize pelo menos uma avaliação para gerar as classes.</div>`:`
+   ${empty?`<div class="notice">${esc(currentClassCalculation().error||"Finalize uma avaliação válida.")}</div><div class="field"><label>Razão de progressão (%)</label><input id="pointClassProgression" type="number" min="0.0001" step="any" value="${progPct}"></div><div class="form-actions"><button class="btn btn-primary" onclick="savePointClassProgression()">Aplicar razão</button></div>`:`
    <div class="fields" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:14px">
     <div class="field"><label>Maior pontuação dos cargos</label><input value="${Math.round(c.max)}" readonly style="background:#faf8fb;font-weight:700"></div>
     <div class="field"><label>Menor pontuação dos cargos</label><input value="${Math.round(c.min)}" readonly style="background:#faf8fb;font-weight:700"></div>
    </div>
    <div class="field" style="max-width:390px;margin-bottom:16px">
     <label>Razão inicial da progressão (%) <span title="Diferença percentual utilizada como referência para definir a quantidade de classes." style="display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--purple-3);color:var(--purple);font-size:11px;cursor:help">i</span></label>
-    <div style="display:flex;align-items:center;border:1px solid #ded7e2;border-radius:10px;background:#fff;overflow:hidden"><input id="pointClassProgression" type="number" min="0.01" step="0.01" value="${progPct.toFixed(2).replace(/\.00$/,'')}" style="border:0;border-radius:0;flex:1"><span style="padding:0 14px;color:var(--muted);font-weight:700">%</span></div>
+    <div style="display:flex;align-items:center;border:1px solid #ded7e2;border-radius:10px;background:#fff;overflow:hidden"><input id="pointClassProgression" type="number" min="0" step="any" value="${Number(progPct.toPrecision(12))}" style="border:0;border-radius:0;flex:1"><span style="padding:0 14px;color:var(--muted);font-weight:700">%</span></div>
    </div>
    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:18px">
     <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">n calculado</span><b style="font-size:20px;color:#542066">${new Intl.NumberFormat('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3}).format(c.n)}</b></div>
-    <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Número de classes<br>(n arredondado)</span><b style="font-size:20px;color:#542066">${c.nRound}</b></div>
-    <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Razão calculada</span><b style="font-size:20px;color:#542066">${new Intl.NumberFormat('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3}).format(c.qCalc)}</b></div>
+    <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Número de classes<br>(geradas)</span><b style="font-size:20px;color:#542066">${c.nRound}</b></div>
+    <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Razão utilizada</span><b style="font-size:20px;color:#542066">${new Intl.NumberFormat('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3}).format(c.qCalc)}</b></div>
     <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Amplitude</span><b style="font-size:20px;color:#542066">${new Intl.NumberFormat('pt-BR',{style:'percent',minimumFractionDigits:3,maximumFractionDigits:3}).format(c.amp)}</b></div>
     <div style="border:1px solid var(--line);border-radius:12px;padding:14px"><span style="display:block;color:var(--muted);font-size:11px;margin-bottom:8px">Coef. variação</span><b style="font-size:20px;color:#542066">${new Intl.NumberFormat('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3}).format(c.coef)}</b></div>
    </div>
@@ -2764,15 +2856,15 @@ function renderClasses(){
   <div class="card">
    <div class="section-title"><div><h2>Como funciona</h2><p>A menor e a maior pontuação são obtidas automaticamente da avaliação dos cargos. Você precisa informar apenas a razão inicial de progressão, que é o percentual que determina <strong>o quanto uma classe de pontos cresce em relação à classe anterior</strong>.</p></div></div>
    <div style="display:grid;gap:12px">
-    <div style="background:#faf8fb;border-radius:12px;padding:14px"><b style="display:block;font-size:12px;margin-bottom:8px;color:#66546e">Quantidade</b><code style="color:#542066">log(máx / mín) ÷ log(razão) + 1</code></div>
-    <div style="background:#faf8fb;border-radius:12px;padding:14px"><b style="display:block;font-size:12px;margin-bottom:8px;color:#66546e">Razão recalculada</b><code style="color:#542066">(máx / mín) ^ (1 ÷ (número de classes − 1))</code></div>
+    <div style="background:#faf8fb;border-radius:12px;padding:14px"><b style="display:block;font-size:12px;margin-bottom:8px;color:#66546e">Quantidade</b><code style="color:#542066">máx(1, teto(log(máx / mín) ÷ log(razão) − 0,5) + 1)</code><small style="display:block;margin-top:6px">O último limite superior deve alcançar a maior pontuação. Limite: 100 classes.</small></div>
+    <div style="background:#faf8fb;border-radius:12px;padding:14px"><b style="display:block;font-size:12px;margin-bottom:8px;color:#66546e">Razão informada</b><code style="color:#542066">1 + percentual / 100</code></div>
     <div style="background:#faf8fb;border-radius:12px;padding:14px"><b style="display:block;font-size:12px;margin-bottom:8px;color:#66546e">Coeficiente da classe</b><code style="color:#542066">√ razão calculada</code></div>
    </div>
   </div>
  </div>
- ${!empty?`<div class="card" style="margin-top:16px"><div class="section-title"><div><h2>Divisão das classes</h2><p>As faixas são geradas automaticamente entre a menor e a maior pontuação avaliadas.</p></div></div><div class="table-wrap"><table class="table" style="min-width:650px"><thead><tr><th>Classe</th><th class="num">Pontuação mínima</th><th class="num">Ponto médio</th><th class="num">Pontuação máxima</th></tr></thead><tbody>${c.rows.map(r=>`<tr><td><span class="badge badge-purple">Classe ${r.class}</span></td><td class="num">${Math.round(r.min)}</td><td class="num"><b>${Math.round(r.midPoint)}</b></td><td class="num">${Math.round(r.max)}</td></tr>`).join('')}</tbody></table></div></div>`:''}${!empty?`<div class="card" style="margin-top:16px"><div class="section-title"><div><h2>Enquadramento dos cargos nas classes</h2><p>Os cargos são posicionados automaticamente de acordo com a pontuação total obtida na avaliação e as faixas calculadas acima.</p></div></div><div class="table-wrap"><table class="table" style="min-width:720px"><thead><tr><th>Cargo</th><th class="num">Pontuação</th><th>Classe</th></tr></thead><tbody>${db.evaluations.slice().filter(e=>activeJobNames().has(cargoKey(e.cargo))&&roundedPoints(e.total)>0).sort((a,b)=>roundedPoints(a.total)-roundedPoints(b.total)||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')).map(e=>{const p=roundedPoints(e.total);const row=c.rows.find((r,i)=>p>=r.min-1e-9&&(i===c.rows.length-1?p<=r.max+1e-9:p<r.max-1e-9))||c.rows.reduce((best,r)=>Math.abs(r.midPoint-p)<Math.abs(best.midPoint-p)?r:best,c.rows[0]);return `<tr><td><b>${esc(e.cargo)}</b></td><td class="num"><b>${p}</b></td><td><span class="badge badge-purple">Classe ${row?.class||'—'}</span></td></tr>`}).join('')}</tbody></table></div></div>`:''}`;
+ ${!empty?`<div class="card" style="margin-top:16px"><div class="section-title"><div><h2>Divisão das classes</h2><p>As faixas são geradas automaticamente entre a menor e a maior pontuação avaliadas.</p></div></div><div class="table-wrap"><table class="table" style="min-width:650px"><thead><tr><th>Classe</th><th class="num">Pontuação mínima</th><th class="num">Ponto médio</th><th class="num">Pontuação máxima</th></tr></thead><tbody>${c.rows.map(r=>`<tr><td><span class="badge badge-purple">Classe ${r.class}</span></td><td class="num">${formatPoints(r.min)}</td><td class="num"><b>${formatPoints(r.midPoint)}</b></td><td class="num">${formatPoints(r.max)}</td></tr>`).join('')}</tbody></table></div></div>`:''}${!empty?`<div class="card" style="margin-top:16px"><div class="section-title"><div><h2>Enquadramento dos cargos nas classes</h2><p>Os cargos são posicionados automaticamente de acordo com a pontuação total obtida na avaliação e as faixas calculadas acima.</p></div></div><div class="table-wrap"><table class="table" style="min-width:720px"><thead><tr><th>Cargo</th><th class="num">Pontuação</th><th>Classe</th></tr></thead><tbody>${(db.implementationLocked?db.evaluations.filter(e=>activeJobNames().has(cargoKey(e.cargo))):validActiveEvaluations()).slice().sort((a,b)=>Number(a.total)-Number(b.total)||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')).map(e=>{const p=Number(e.total);const row=classForProposedJob(e.cargo);return `<tr><td><b>${esc(e.cargo)}</b></td><td class="num"><b>${n1(p)}</b></td><td><span class="badge badge-purple">Classe ${row?.class||'—'}</span></td></tr>`}).join('')}</tbody></table></div></div>`:''}`;
 }
-function marketAnalysisData(){
+function legacy_marketAnalysisData(){
  ensureResearchStructure();
  const source=db.marketAnalysis?.source||'mean',pc=pointClassCalc();
  const data=[];
@@ -2812,14 +2904,14 @@ function calcMarketModels(){
  };
 }
 function modelLabel(k){return k==='linear'?'Equação da reta':'Mercado exponencial'}
-function selectMarketModel(k){if(!['linear','exponential'].includes(k))return;db.marketAnalysis.selectedModel=k;db.settings.evaluationType=modelLabel(k);saveDb();renderMarketAnalysis();toast(modelLabel(k)+' selecionado')}
+function selectMarketModel(k){if(db.implementationLocked||!['linear','exponential'].includes(k))return;const m=calcMarketModels(),issues=salaryModelIssues(rawSalaryStructure(k,m),m[k]);if(issues.length){alert('Modelo inadequado. Revise a pesquisa ou os parâmetros.\n'+issues.slice(0,5).join('\n'));return;}db.marketAnalysis.selectedModel=k;db.settings.evaluationType=modelLabel(k);saveDb();renderMarketAnalysis();toast(modelLabel(k)+' selecionado')}
 function setMarketSource(src){if(!['mean','median'].includes(src))return;db.marketAnalysis.source=src;saveDb();renderMarketAnalysis();toast('Referência alterada para '+(src==='mean'?'média':'mediana')+' de mercado')}
 function fmtR2(v){return Number.isFinite(v)?new Intl.NumberFormat('pt-BR',{minimumFractionDigits:4,maximumFractionDigits:4}).format(v):'—'}
 function marketChartSvg(m){
  if(!m?.data?.length)return '<div class="empty">Preencha a Pesquisa Salarial para gerar o gráfico.</div>';
  const W=1000,H=360,pad={l:72,r:28,t:26,b:52};const xs=m.data.map(d=>d.points),ys=m.data.map(d=>d.y);let xmin=Math.min(...xs),xmax=Math.max(...xs);if(xmin===xmax){xmin-=1;xmax+=1}
  const pc=pointClassCalc();
- const classAtPoint=x=>{const row=pc?.rows?.find((c,i)=>x>=c.min-1e-9&&(i===pc.rows.length-1?x<=c.max+1e-9:x<c.max-1e-9))||pc?.rows?.reduce((best,c)=>Math.abs(c.midPoint-x)<Math.abs(best.midPoint-x)?c:best,pc.rows[0]);return Number(row?.class||1)};
+ const classAtPoint=x=>classifyPoints(x,pc?.rows)?.class??null;
  const preds=[];for(let i=0;i<=80;i++){const x=xmin+(xmax-xmin)*i/80;if(m.linear)preds.push(m.linear.predict(x));if(m.exponential)preds.push(m.exponential.predict(x))}
  let ymin=Math.min(...ys,...preds.filter(v=>Number.isFinite(v)&&v>0)),ymax=Math.max(...ys,...preds.filter(v=>Number.isFinite(v)&&v>0));const ym=(ymax-ymin)*.12||100;ymin=Math.max(0,ymin-ym);ymax+=ym;
  const X=x=>pad.l+(x-xmin)/(xmax-xmin)*(W-pad.l-pad.r),Y=y=>H-pad.b-(y-ymin)/(ymax-ymin)*(H-pad.t-pad.b);
@@ -2832,31 +2924,39 @@ function marketChartSvg(m){
 }
 function renderMarketAnalysis(){
  const m=calcMarketModels(),sel=db.marketAnalysis?.selectedModel||'exponential',src=db.marketAnalysis?.source||'mean';const diff=m.linear&&m.exponential?Math.abs(m.linear.r2-m.exponential.r2):null;const best=m.linear&&m.exponential?(m.linear.r2>=m.exponential.r2?'linear':'exponential'):null;const similar=diff!=null&&diff<0.01;
- const recommendation=!best?'Dados insuficientes':similar?'Aderência semelhante — recomenda-se avaliação técnica':`Melhor aderência: ${modelLabel(best)}`;
- const modelCard=(key,mod,eq)=>`<div class="market-model-card ${best===key?'recommended':''} ${sel===key?'selected':''}"><div style="display:flex;justify-content:space-between;gap:8px;align-items:start"><div><span class="model-tag">${modelLabel(key)}</span><div class="model-r2">R² ${fmtR2(mod?.r2)}</div></div>${best===key&&!similar?'<span class="badge badge-green">Melhor R²</span>':similar&&best?'<span class="badge badge-amber">Aderência similar</span>':''}</div><div class="model-eq">${eq}</div><div class="model-actions"><span style="font-size:11px;color:var(--muted)">${sel===key?'Modelo atualmente selecionado':'Disponível para seleção'}</span><button class="btn ${sel===key?'btn-primary':'btn-secondary'}" ${!mod?'disabled':''} onclick="selectMarketModel('${key}')">${sel===key?'✓ Selecionado':'Usar este modelo'}</button></div></div>`;
- document.getElementById('page-marketanalysis').innerHTML=`<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Análise de aderência do mercado</h2><p>A Equação da Reta e o Mercado Exponencial utilizam X = pontuação real do cargo e Y = salário de mercado. A diferença entre os modelos está no formato matemático da curva.</p></div><div class="source-toggle"><button class="btn btn-secondary ${src==='mean'?'active':''}" onclick="setMarketSource('mean')">Usar média</button><button class="btn btn-secondary ${src==='median'?'active':''}" onclick="setMarketSource('median')">Usar mediana</button></div></div><div class="notice"><b>Critério:</b> o R² mais próximo de 1 indica maior aderência aos dados observados. O sistema recomenda o maior R², mas a escolha do modelo que alimentará a Tabela Salarial é sempre manual. Quando a diferença entre os R² for menor que 0,01, a tela sinaliza aderência semelhante.</div></div>
+ const modelErrors=Object.fromEntries(['linear','exponential'].map(k=>[k,salaryModelIssues(rawSalaryStructure(k,m),m[k])]));
+ const suitable=['linear','exponential'].filter(k=>!modelErrors[k].length).sort((a,b)=>m[b].r2-m[a].r2);
+ const recommendation=!suitable.length?'Nenhum modelo adequado':suitable.length===2&&similar?'Aderência semelhante — avaliação técnica':`Modelo adequado com melhor R²: ${modelLabel(suitable[0])}`;
+ const modelCard=(key,mod,eq)=>`<div class="market-model-card ${suitable[0]===key?'recommended':''} ${sel===key?'selected':''}"><div style="display:flex;justify-content:space-between;gap:8px;align-items:start"><div><span class="model-tag">${modelLabel(key)}</span><div class="model-r2">R² ${fmtR2(mod?.r2)}</div></div>${modelErrors[key].length?'<span class="badge badge-red">Inadequado</span>':suitable[0]===key?'<span class="badge badge-green">Adequado</span>':''}</div><div class="model-eq">${eq}</div><div class="model-actions"><span style="font-size:11px;color:var(--muted)">${sel===key?'Modelo atualmente selecionado':'Disponível para seleção'}</span><button class="btn ${sel===key?'btn-primary':'btn-secondary'}" ${!mod?'disabled':''} onclick="selectMarketModel('${key}')">${sel===key?'✓ Selecionado':'Usar este modelo'}</button></div></div>`;
+ document.getElementById('page-marketanalysis').innerHTML=`<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Análise de aderência do mercado</h2><p>A Equação da Reta e o Mercado Exponencial utilizam X = pontuação real do cargo e Y = salário de mercado. A diferença entre os modelos está no formato matemático da curva.</p></div><div class="source-toggle"><button class="btn btn-secondary ${src==='mean'?'active':''}" onclick="setMarketSource('mean')">Usar média</button><button class="btn btn-secondary ${src==='median'?'active':''}" onclick="setMarketSource('median')">Usar mediana</button></div></div><div class="notice"><b>Critério:</b> o R² mais próximo de 1 indica maior aderência aos dados observados. O sistema recomenda apenas modelos com salários válidos, considerando o R², mas a escolha do modelo que alimentará a Tabela Salarial é sempre manual. Quando a diferença entre os R² for menor que 0,01, a tela sinaliza aderência semelhante.</div></div>
  <div class="analysis-kpis"><div class="analysis-kpi"><span>Cargos com dados válidos</span><b>${m.n}</b></div><div class="analysis-kpi"><span>Referência utilizada</span><b>${src==='mean'?'Média':'Mediana'}</b></div><div class="analysis-kpi"><span>Recomendação</span><b style="font-size:14px">${recommendation}</b></div><div class="analysis-kpi"><span>Modelo escolhido</span><b style="font-size:14px">${modelLabel(sel)}</b></div></div>
- <div class="market-model-grid" style="margin-bottom:16px">${modelCard('linear',m.linear,m.linear?`y = ${m.linear.b.toFixed(4)} × x ${m.linear.a>=0?'+':'−'} ${Math.abs(m.linear.a).toFixed(2)}`:'Dados insuficientes')}${modelCard('exponential',m.exponential,m.exponential?`y = ${m.exponential.A.toFixed(4)} × e^(${m.exponential.B.toFixed(6)} × x)`:'Dados insuficientes')}</div>
- ${(()=>{const pc=pointClassCalc();if(!pc||!m.linear||!m.exponential)return '';return `<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Comparação salarial por classe</h2><p>Veja o salário projetado pelos dois modelos usando o ponto médio de cada classe.</p></div></div><div class="table-wrap"><table class="table" style="min-width:760px"><thead><tr><th>Classe</th><th class="num">Ponto médio</th><th class="num">Mercado exponencial</th><th class="num">Equação da reta</th></tr></thead><tbody>${pc.rows.map(r=>`<tr><td><span class="badge badge-purple">Classe ${r.class}</span></td><td class="num"><b>${n1(r.midPoint)}</b></td><td class="num">${brl(Math.max(0,m.exponential.predict(r.midPoint)))}</td><td class="num">${brl(Math.max(0,m.linear.predict(r.midPoint)))}</td></tr>`).join('')}</tbody></table></div></div>`})()}
+ ${revisionNotice("Equação da reta — revisar pesquisa/modelo",modelErrors.linear)}${revisionNotice("Mercado exponencial — revisar pesquisa/modelo",modelErrors.exponential)}<div class="market-model-grid" style="margin-bottom:16px">${modelCard('linear',m.linear,m.linear?`y = ${m.linear.b.toFixed(4)} × x ${m.linear.a>=0?'+':'−'} ${Math.abs(m.linear.a).toFixed(2)}`:'Dados insuficientes')}${modelCard('exponential',m.exponential,m.exponential?`y = ${m.exponential.A.toFixed(4)} × e^(${m.exponential.B.toFixed(6)} × x)`:'Dados insuficientes')}</div>
+ ${(()=>{const pc=pointClassCalc();if(!pc||!m.linear||!m.exponential)return '';return `<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Comparação salarial por classe</h2><p>Veja o salário projetado pelos dois modelos usando o ponto médio de cada classe.</p></div></div><div class="table-wrap"><table class="table" style="min-width:760px"><thead><tr><th>Classe</th><th class="num">Ponto médio</th><th class="num">Mercado exponencial</th><th class="num">Equação da reta</th></tr></thead><tbody>${pc.rows.map(r=>`<tr><td><span class="badge badge-purple">Classe ${r.class}</span></td><td class="num"><b>${n1(r.midPoint)}</b></td><td class="num">${brl(m.exponential.predict(r.midPoint))}</td><td class="num">${brl(m.linear.predict(r.midPoint))}</td></tr>`).join('')}</tbody></table></div></div>`})()}
  <div class="card"><div class="section-title"><div><h2>Gráfico comparativo</h2><p>Cada ponto representa um cargo com pesquisa salarial válida. As duas curvas são exibidas simultaneamente.</p></div></div>${marketChartSvg(m)}<div class="legend-row"><span><i class="legend-dot" style="background:#5d2577"></i>Cargos pesquisados</span><span><i class="legend-dot" style="background:#b56b22"></i>Equação da reta</span><span><i class="legend-dot" style="background:#7c3a98"></i>Mercado exponencial</span></div></div>`;
 }
-function salaryStructure(){
+function legacy_salaryStructure(){
  const pc=pointClassCalc(),m=calcMarketModels();if(!pc||!m)return null;const key=db.marketAnalysis?.selectedModel||'exponential',model=m[key];if(!model)return null;
  const amp=Math.max(0,Number(db.settings.salaryAmplitude||0));const count=Math.max(5,Math.round(Number(db.settings.salarySteps||10)));const modelStep=Math.min(count,Math.max(1,Math.round(Number(db.settings.modelSalaryStep||1))));
  return {model:key,stepCount:count,modelStep,rows:pc.rows.map(r=>{const modelX=r.midPoint;const base=Math.max(0,model.predict(modelX));const steps=Array.from({length:count},(_,i)=>base*Math.pow(1+amp,(i+1)-modelStep));return {...r,point:r.midPoint,marketBase:base,steps}})};
 }
 function updateSalaryStepConfig(){
- const count=Math.max(5,Math.min(30,Math.round(Number(document.getElementById('salaryStepCount')?.value||db.settings.salarySteps||10))));
- let modelStep=Math.max(1,Math.round(Number(document.getElementById('modelSalaryStep')?.value||db.settings.modelSalaryStep||1)));modelStep=Math.min(count,modelStep);
- const amplitudePct=Math.max(0,Number(document.getElementById('salaryAmplitudePct')?.value??Number(db.settings.salaryAmplitude||0)*100));
+ const count=Number(document.getElementById('salaryStepCount')?.value||db.settings.salarySteps||10);
+ const modelStep=Number(document.getElementById('modelSalaryStep')?.value||db.settings.modelSalaryStep||1);
+ const amplitudePct=Number(document.getElementById('salaryAmplitudePct')?.value??Number(db.settings.salaryAmplitude||0)*100);
+ if(!Number.isInteger(count)||count<5||count>30||!Number.isInteger(modelStep)||modelStep<1||modelStep>count||!Number.isFinite(amplitudePct)||amplitudePct<0)return alert('Informe 5 a 30 steps, um step do modelo dentro da quantidade e amplitude finita não negativa.');
+ const old={salarySteps:db.settings.salarySteps,modelSalaryStep:db.settings.modelSalaryStep,salaryAmplitude:db.settings.salaryAmplitude};
+ Object.assign(db.settings,{salarySteps:count,modelSalaryStep:modelStep,salaryAmplitude:amplitudePct/100});
+ const model=db.marketAnalysis?.selectedModel||'exponential',m=calcMarketModels(),issues=salaryModelIssues(rawSalaryStructure(model,m),m[model]);
+ if(issues.length){Object.assign(db.settings,old);alert('Configuração não aplicada: '+issues.slice(0,5).join('\n'));return;}
  db.settings.salarySteps=count;db.settings.modelSalaryStep=modelStep;db.settings.salaryAmplitude=amplitudePct/100;saveDb();renderSalaryTable();toast('Configuração da tabela salarial atualizada');
 }
+function refreshModelStepOptions(value){const count=Number(value),el=document.getElementById('modelSalaryStep');if(el&&Number.isInteger(count)&&count>=5&&count<=30){el.innerHTML=salaryStepOptions(count,Math.min(count,Number(el.value)||1));}}
 function salaryStepOptions(count,selected){return Array.from({length:count},(_,i)=>`<option value="${i+1}" ${Number(selected)===i+1?'selected':''}>Step ${i+1}</option>`).join('')}
 function renderSalaryTable(){
  const structure=salaryStructure(),model=db.marketAnalysis?.selectedModel||'exponential';
- if(!structure){document.getElementById('page-salarytable').innerHTML=`<div class="card"><div class="section-title"><div><h2>Tabela Salarial/Classes</h2><p>A tabela será gerada após a análise e seleção do modelo de mercado.</p></div></div><div class="notice">Preencha a Pesquisa Salarial, valide a pontuação dos cargos e escolha manualmente um modelo na aba <b>Análise de Mercado</b>.</div></div>`;return}
+ if(!structure){document.getElementById('page-salarytable').innerHTML=revisionNotice("Tabela indisponível — revise a Análise de Mercado e os parâmetros",salaryModelIssues(rawSalaryStructure(model),calcMarketModels()[model]))+`<div class="card"><div class="section-title"><div><h2>Tabela Salarial/Classes</h2><p>A tabela será gerada após a análise e seleção do modelo de mercado.</p></div></div><div class="notice">Preencha a Pesquisa Salarial, valide a pontuação dos cargos e escolha manualmente um modelo na aba <b>Análise de Mercado</b>.</div>${!db.implementationLocked?`<div class="fields" style="margin-top:14px"><div class="field"><label>Quantidade de steps</label><input id="salaryStepCount" type="number" min="5" max="30" value="${esc(db.settings.salarySteps??10)}" onchange="refreshModelStepOptions(this.value)"></div><div class="field"><label>Amplitude (%)</label><input id="salaryAmplitudePct" type="number" min="0" step="any" value="${esc(Number(db.settings.salaryAmplitude??0)*100)}"></div><div class="field"><label>Step do salário modelo</label><select id="modelSalaryStep">${salaryStepOptions(Math.max(5,Math.min(30,Number(db.settings.salarySteps)||10)),Math.max(1,Number(db.settings.modelSalaryStep)||1))}</select></div><div><button class="btn btn-primary" onclick="updateSalaryStepConfig()">Aplicar configuração</button></div></div>`:''}</div>`;return}
  const minWidth=Math.max(860,300+structure.stepCount*118);
- document.getElementById('page-salarytable').innerHTML=`<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Configuração dos Steps</h2><p>Defina a quantidade de steps, a amplitude desejada entre eles e em qual step será posicionado o salário calculado pelo modelo de mercado.</p></div></div><div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:end"><div class="field"><label>Quantidade de Steps</label><input id="salaryStepCount" type="number" min="5" max="30" step="1" value="${structure.stepCount}"><small>Mínimo de 5 steps.</small></div><div class="field"><label>Amplitude desejada (%)</label><input id="salaryAmplitudePct" type="number" min="0" step="0.1" value="${Number((Number(db.settings.salaryAmplitude||0)*100).toFixed(2))}"><small>Percentual de progressão entre um step e o seguinte.</small></div><div class="field"><label>Step do salário modelo</label><select id="modelSalaryStep">${salaryStepOptions(structure.stepCount,structure.modelStep)}</select><small>Os steps inferiores diminuem e os superiores aumentam pela mesma progressão.</small></div><div><button class="btn btn-primary" onclick="updateSalaryStepConfig()">Aplicar configuração</button></div></div></div>
+ document.getElementById('page-salarytable').innerHTML=revisionNotice('Alerta de piso salarial — revise os parâmetros',salaryFloorIssues(structure),true)+`<div class="card" style="margin-bottom:16px"><div class="section-title"><div><h2>Configuração dos Steps</h2><p>Defina a quantidade de steps, a amplitude desejada entre eles e em qual step será posicionado o salário calculado pelo modelo de mercado.</p></div></div><div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:end"><div class="field"><label>Quantidade de Steps</label><input id="salaryStepCount" type="number" min="5" max="30" step="1" value="${structure.stepCount}" onchange="refreshModelStepOptions(this.value)"><small>Mínimo de 5 steps.</small></div><div class="field"><label>Amplitude desejada (%)</label><input id="salaryAmplitudePct" type="number" min="0" step="0.1" value="${Number((Number(db.settings.salaryAmplitude||0)*100).toFixed(2))}"><small>Percentual de progressão entre um step e o seguinte.</small></div><div class="field"><label>Step do salário modelo</label><select id="modelSalaryStep">${salaryStepOptions(structure.stepCount,structure.modelStep)}</select><small>Os steps inferiores diminuem e os superiores aumentam pela mesma progressão.</small></div><div><button class="btn btn-primary" onclick="updateSalaryStepConfig()">Aplicar configuração</button></div></div></div>
  <div class="card"><div class="section-title"><div><h2>Tabela Salarial/Classes</h2><p>${modelLabel(model)} · salário do modelo calculado no ponto médio da classe · progressão entre steps de ${pct(db.settings.salaryAmplitude)}.</p></div><button class="btn btn-secondary" onclick="exportCsv('salary')">⇩ Exportar CSV</button></div><div class="notice" style="margin-bottom:14px">O <b>salário do modelo</b> fica alocado no <b>Step ${structure.modelStep}</b>. Cada step acima é multiplicado por <b>${(1+Number(db.settings.salaryAmplitude||0)).toLocaleString('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3})}</b>; cada step abaixo é calculado pela mesma progressão no sentido inverso.</div><div class="table-wrap internal-scroll-panel salary-classes-scroll"><table class="table" style="min-width:${minWidth}px"><thead><tr><th class="salary-class-sticky">Classe</th><th class="num">Ponto médio</th>${Array.from({length:structure.stepCount},(_,i)=>`<th class="num" style="${i+1===structure.modelStep?'background:#f0e7f4;color:#542066':''}">Step ${i+1}${i+1===structure.modelStep?'<br><small>Modelo</small>':''}</th>`).join('')}</tr></thead><tbody>${structure.rows.map(c=>`<tr><td class="salary-class-sticky"><span class="badge badge-purple">Classe ${c.class}</span></td><td class="num"><b>${n1(c.midPoint)}</b></td>${c.steps.map((x,i)=>`<td class="num" style="${i+1===structure.modelStep?'background:#fbf7fc;font-weight:800;color:#542066':''}">${brl(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`}
 function renderSalaryTableJobs(){
  const target=document.getElementById('page-salarytablejobs');if(!target)return;
@@ -2873,7 +2973,7 @@ function renderSalaryTableJobs(){
 
  const rows=activeJobs.map(jobName=>{
    const ev=(db.evaluations||[]).find(e=>cargoKey(e.cargo)===cargoKey(jobName));
-   const points=ev?roundedPoints(ev.total):null;
+   const points=ev?Number(ev.total):null;
    const classRow=classForProposedJob(jobName);
    const salaryRow=classRow?structure.rows.find(r=>String(r.class)===String(classRow.class)):null;
    return {jobName,points,classNo:classRow?.class||null,steps:salaryRow?.steps||[]};
@@ -3194,33 +3294,33 @@ function saveEmployee(){
  const record={...old,name:enName.value.trim(),education:enEdu.value,experience:old.experience||'',currentJob:enCurrent.value,contractModel:enContract.value,currentSalary,notes:old.notes||'',admission,tenure:companyTenure(admission)};
  // Cargo proposto, classe e step pertencem ao Enquadramento. Em novos registros começam vazios.
  if(window.editEmployeeIndex<0){record.proposedJob='';record.class=null;record.step=null;record.newSalary=currentSalary;record.impact=0;record.impactPct=0;record.stepManual=false}
- else if(record.proposedJob){recalculateFrameworkRecord(record,false)}
+ else if(record.proposedJob){recalculateFrameworkRecord(record,true)}
  if(window.editEmployeeIndex>=0)db.employees[window.editEmployeeIndex]=record;else db.employees.push(record);
  window.editEmployeeIndex=-1;saveDb();closeModal();renderEmployees();toast(old.name?'Colaborador atualizado':'Colaborador salvo')
 }
-function classForProposedJob(job){
+function legacy_classForProposedJob(job){
  if(!job)return null;const ev=db.evaluations.find(x=>cargoKey(x.cargo)===cargoKey(job));if(!ev)return null;const pc=pointClassCalc();if(!pc?.rows?.length)return null;const p=roundedPoints(ev.total);
  return pc.rows.find((r,i)=>p>=r.min-1e-9&&(i===pc.rows.length-1?p<=r.max+1e-9:p<r.max-1e-9))||pc.rows.reduce((best,r)=>Math.abs(r.midPoint-p)<Math.abs(best.midPoint-p)?r:best,pc.rows[0]);
 }
 function salaryClassRow(classNo){const st=salaryStructure();return st?.rows?.find(r=>String(r.class)===String(classNo))||null}
-function recommendedStepForSalary(baseSalary,steps){
- if(!Array.isArray(steps)||!steps.length)return null;const salary=Number(baseSalary||0);
- // Sugere o primeiro Step cujo salário seja igual ou superior ao salário base; se já estiver acima da faixa, usa o último.
- let idx=steps.findIndex(v=>Number(v)>=salary-1e-9);if(idx<0)idx=steps.length-1;return idx+1;
+function recommendedStepForSalary(baseSalary,steps){if(!Array.isArray(steps)||!steps.length||steps.some(v=>!Number.isFinite(v)||v<=0))return null;const salary=Math.round(Number(baseSalary)*100);const idx=steps.findIndex(v=>Math.round(v*100)>=salary);return idx<0?0:idx+1;}
+function recalculateFrameworkRecord(e,preserveManual=true,st=salaryStructure()){
+ if(db.implementationLocked)return e;
+ const current=Number(e.currentSalary||0),previousClass=e.class,previousSalary=e.newSalary,ev=validActiveEvaluations().find(v=>cargoKey(v.cargo)===cargoKey(e.proposedJob));const cl=ev&&classifyPoints(ev.total,st?.rows);e.class=cl?.class??null;
+ const row=cl;if(!row?.steps?.length){if(!e.stepManual)e.step=null;else e.frameworkManualReview=true;e.newSalary=current;e.impact=0;e.impactPct=0;e.frameworkReviewRequired=!!e.proposedJob;return e;}
+ const recommended=recommendedStepForSalary(current,row.steps),prev=e.step;
+ if(!preserveManual||!e.stepManual||prev==null){e.step=recommended;e.frameworkManualReview=false;}
+ const step=Number(e.step),value=step===0?current:Math.round(Number(row.steps[step-1])*100)/100;
+ const manualChanged=preserveManual&&e.stepManual&&((previousClass!=null&&previousClass!==e.class)||(previousSalary!=null&&Math.abs(Number(previousSalary)-value)>.005)||e.frameworkManualReview===true);
+ e.frameworkManualReview=!!manualChanged;
+ e.frameworkReviewRequired=manualChanged||!Number.isInteger(step)||step<0||step>row.steps.length||(step===0&&recommended!==0)||!Number.isFinite(value)||value<current;
+ if(e.frameworkReviewRequired){e.frameworkExceptional=false;e.newSalary=current;e.impact=0;e.impactPct=0;return e;}
+ if(e.step!==0)e.manualSalaryNote='';
+ e.frameworkExceptional=e.step===0;e.newSalary=value;e.impact=Math.round((value-current)*100)/100;e.impactPct=current?e.impact/current:0;return e;
 }
-function recalculateFrameworkRecord(e,preserveManual=true){
- const cl=classForProposedJob(e.proposedJob);e.class=cl?.class||null;
- const row=e.class?salaryClassRow(e.class):null;
- if(!row?.steps?.length){e.step=null;e.newSalary=Number(e.currentSalary||0);e.impact=0;e.impactPct=0;return e}
- const recommended=recommendedStepForSalary(e.currentSalary,row.steps);
- if(!preserveManual||!e.stepManual||!e.step||e.step>row.steps.length)e.step=recommended;
- e.step=Math.min(row.steps.length,Math.max(1,Number(e.step||recommended)));
- e.newSalary=Number(row.steps[e.step-1]||e.currentSalary||0);e.impact=e.newSalary-Number(e.currentSalary||0);e.impactPct=Number(e.currentSalary||0)?e.impact/Number(e.currentSalary):0;return e;
-}
-function updateFrameworkJob(i,value){const e=db.employees[i];if(!e)return;e.proposedJob=value;e.stepManual=false;recalculateFrameworkRecord(e,false);saveDb();renderFramework();toast('Cargo proposto atualizado')}
-function updateFrameworkStep(i,value){const e=db.employees[i];if(!e)return;e.step=Number(value||0)||null;e.stepManual=true;recalculateFrameworkRecord(e,true);saveDb();renderFramework();toast('Step ajustado manualmente')}
-function frameworkStepOptions(e){const row=e.class?salaryClassRow(e.class):null;if(!row?.steps?.length)return '<option value="">—</option>';return row.steps.map((v,i)=>`<option value="${i+1}" ${Number(e.step)===i+1?'selected':''}>Step ${i+1} · ${brl(v)}</option>`).join('')}
-
+function updateFrameworkJob(i,value){const e=db.employees[i];if(!e)return;e.proposedJob=value;e.stepManual=false;e.frameworkManualReview=false;e.manualSalaryNote='';recalculateFrameworkRecord(e,false);saveDb();renderFramework();toast('Cargo proposto atualizado')}
+function updateFrameworkStep(i,value){const e=db.employees[i];if(!e||db.implementationLocked)return;const row=salaryClassRow(e.class),step=Number(value),recommended=recommendedStepForSalary(e.currentSalary,row?.steps);if(value===''||!Number.isInteger(step)||step<0||step>(row?.steps?.length||0)||(step===0&&recommended!==0)||(step>0&&Math.round(row.steps[step-1]*100)/100<Number(e.currentSalary))){alert('Este step é inválido ou reduziria o salário atual. Se estiver acima da faixa, utilize Step 0.');renderFramework();return;}e.step=step;e.stepManual=true;e.frameworkManualReview=false;e.newSalary=step===0?Number(e.currentSalary):Math.round(row.steps[step-1]*100)/100;recalculateFrameworkRecord(e,true);saveDb();renderFramework();toast('Step ajustado manualmente');}
+function frameworkStepOptions(e){const row=e.class?salaryClassRow(e.class):null;if(!row?.steps?.length)return '<option value="">—</option>';const recommended=recommendedStepForSalary(e.currentSalary,row.steps);return (e.frameworkReviewRequired?'<option value="" selected>Revisar step</option>':'')+row.steps.map((v,i)=>`<option value="${i+1}" ${!e.frameworkReviewRequired&&Number(e.step)===i+1?'selected':''} ${!db.implementationLocked&&Math.round(v*100)/100<Number(e.currentSalary)?'disabled':''}>Step ${i+1} · ${brl(v)}</option>`).join('')+((recommended===0||e.step===0)?`<option value="0" ${e.step===0&&!e.frameworkReviewRequired?'selected':''}>Step 0 · ${brl(e.currentSalary)} (excepcional)</option>`:'');}
 function updateFrameworkCharges(value){
  let txt=String(value??'').trim().replace(/\s/g,'').replace('%','');
  if(txt.includes(',')&&txt.includes('.'))txt=txt.replace(/\./g,'').replace(',','.');
@@ -3232,8 +3332,8 @@ function updateFrameworkCharges(value){
  renderFramework();
 }
 function renderFramework(){
- db.employees.forEach(e=>{if(e.proposedJob)recalculateFrameworkRecord(e,true);else {e.class=null;e.step=null;e.newSalary=Number(e.currentSalary||0);e.impact=0;e.impactPct=0}});
- const total=db.employees.reduce((s,e)=>s+Number(e.impact||0),0);
+ if(!db.implementationLocked)syncRevisedCalculations();
+ const total=frameworkIndicators().monthly;
  const chargesPct=Math.max(0,Number(db.settings.frameworkChargesPct||0));
  const monthlyWithout=total;
  const monthlyWith=total*(1+chargesPct/100);
@@ -3264,7 +3364,7 @@ function renderFramework(){
    </div>
    <div class="card kpi">
      <div class="kpi-label">AJUSTES COM IMPACTO</div>
-     <div class="kpi-value">${db.employees.filter(e=>e.impact>0).length}</div>
+     <div class="kpi-value">${frameworkIndicators().increase}</div>
    </div>
    <div class="card kpi" style="min-width:0">
      <div class="kpi-label">IMPACTO MENSAL · SEM ENCARGOS</div>
@@ -3282,12 +3382,12 @@ function renderFramework(){
    <div class="card kpi" style="min-width:0;grid-column:span 2">
      <div class="kpi-label">IMPACTO ANUAL (12x)<br>SEM ENCARGOS</div>
      <div class="kpi-value" style="font-size:24px;white-space:nowrap">${brl(annualWithout)}</div>
-     <div style="font-size:11px;color:var(--muted);margin-top:6px">Base: impacto mensal sem encargos × 12</div>
+     <div style="font-size:11px;color:var(--muted);margin-top:6px">Estimativa: impacto mensal sem encargos × 12</div>
    </div>
    <div class="card kpi" style="min-width:0;grid-column:span 2">
      <div class="kpi-label">IMPACTO ANUAL (12x)<br>COM ENCARGOS (${chargesLabel}%)</div>
      <div class="kpi-value" style="font-size:24px;white-space:nowrap">${brl(annualWith)}</div>
-     <div style="font-size:11px;color:var(--muted);margin-top:6px">Base: impacto mensal com encargos × 12</div>
+     <div style="font-size:11px;color:var(--muted);margin-top:6px">Estimativa: impacto mensal com encargos × 12</div>
    </div>
  </div>
 
@@ -3297,8 +3397,8 @@ function renderFramework(){
      <button class="btn btn-secondary" onclick="exportCsv('framework')">⇩ Exportar CSV</button>
    </div>
    <div class="notice" style="margin-bottom:14px">
-     <b>Cargos propostos:</b> somente cargos atualmente cadastrados e ativos podem ser selecionados.<br><br>
-     <b>Regra do Step automático:</b> o sistema seleciona o primeiro Step da classe cujo salário seja igual ou superior ao salário atual. Se o salário atual estiver acima do último Step, recomenda o último. Você pode substituir a recomendação pelo seletor de Step.
+     <b>Acima da faixa:</b> ${frameworkIndicators().above} · <b>Sem alteração:</b> ${frameworkIndicators().unchanged} · <b>Pendentes:</b> ${frameworkIndicators().pending}<br><br><b>Cargos propostos:</b> somente cargos atualmente cadastrados e ativos podem ser selecionados.<br><br>
+     <b>Regra do Step automático:</b> o sistema seleciona o primeiro Step da classe cujo salário seja igual ou superior ao salário atual. Se estiver acima da faixa, recomenda Step 0, preservando o salário e exigindo justificativa. Não é permitido selecionar step que reduza o salário.
    </div>
    <div class="table-wrap framework-table-scroll">
      <table class="table" style="min-width:1320px">
@@ -3320,10 +3420,10 @@ function renderFramework(){
          <td class="num"><b>${brl(e.currentSalary)}</b></td>
          <td><select style="min-width:220px" onchange="updateFrameworkJob(${i},this.value)">${proposedJobOptions(e.proposedJob||'')}</select></td>
          <td>${e.class?`<span class="badge badge-purple">Classe ${e.class}</span>`:'—'}</td>
-         <td>${e.class?`<select style="min-width:180px" onchange="updateFrameworkStep(${i},this.value)">${frameworkStepOptions(e)}</select>${e.stepManual?'<small style="display:block;color:var(--muted);margin-top:4px">Ajustado manualmente</small>':'<small style="display:block;color:var(--muted);margin-top:4px">Recomendado automaticamente</small>'}`:'—'}</td>
-         <td class="num"><b>${e.proposedJob?brl(e.newSalary):'—'}</b></td>
-         <td class="num">${e.proposedJob&&e.impact?`<span class="badge ${e.impact>0?'badge-amber':'badge-green'}">${e.impact>0?'+ ':''}${brl(e.impact)}</span>`:'—'}</td>
-         <td class="num">${e.proposedJob&&Number.isFinite(Number(e.impactPct))?pct(e.impactPct):'—'}</td>
+         <td>${e.class?`<select style="min-width:180px" onchange="updateFrameworkStep(${i},this.value)">${frameworkStepOptions(e)}</select>${e.stepManual?'<small>Ajustado manualmente</small>':'<small>Recomendado automaticamente</small>'}${e.frameworkReviewRequired?'<small style="display:block;color:var(--red)">Revisar escolha manual</small>':''}${e.step===0&&!e.frameworkReviewRequired?`<small style="display:block;color:var(--amber)">Colaborador acima da faixa salarial — requer análise individual.</small><textarea style="width:100%;margin-top:6px" placeholder="Justificativa obrigatória" onchange="frameworkNote(${i},this.value)" ${db.implementationLocked?'readonly':''}>${esc(e.manualSalaryNote||'')}</textarea>`:''}`:'—'}</td>
+         <td class="num"><b>${e.frameworkReviewRequired?'Pendente':e.proposedJob?brl(e.newSalary):'—'}</b></td>
+         <td class="num">${e.frameworkReviewRequired?'Pendente':e.proposedJob&&e.step===0?brl(0):e.proposedJob&&e.impact?`<span class="badge ${e.impact>0?'badge-amber':'badge-green'}">${e.impact>0?'+ ':''}${brl(e.impact)}</span>`:'—'}</td>
+         <td class="num">${e.frameworkReviewRequired?'—':e.proposedJob&&Number.isFinite(Number(e.impactPct))?pct(e.impactPct):'—'}</td>
        </tr>`).join('')||`<tr><td colspan="9" class="empty">Nenhum colaborador cadastrado.</td></tr>`}
        </tbody>
      </table>
@@ -3502,7 +3602,7 @@ function renderArchitecture(){document.getElementById('mgmt-page-architecture').
  <div class="arch-toolbar"><div><div style="font-size:11px;font-weight:850;color:#62586a;margin-bottom:6px">FORMATO DA ARQUITETURA</div><div class="arch-mode"><button class="${mgmtArchitecture().mode==='LINEAR'?'active':''}" onclick="setArchitectureMode('LINEAR')">Carreira Linear</button><button class="${mgmtArchitecture().mode==='Y'?'active':''}" onclick="setArchitectureMode('Y')">Carreira em Y</button></div></div></div>
  <div class="arch-canvas">${architectureVisual()}</div></div>`}
 
-function renderSettings(){document.getElementById('page-settings').innerHTML=`<div class="card"><div class="section-title"><div><h2>Dados e backup</h2><p>O sistema salva automaticamente no navegador.</p></div></div><div class="settings-block"><div class="mini-stat"><span>Versão do sistema</span><b>${esc(db.version||'0.1.0')}</b></div><div class="mini-stat"><span>Chave local</span><b>${STORAGE}</b></div></div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary" onclick="exportBackup()">⇩ Exportar JSON</button><label class="btn btn-secondary">⇧ Importar JSON<input type="file" accept="application/json" onchange="importBackup(this)" hidden></label><button class="btn btn-danger" onclick="resetDb()">Zerar todos os dados</button></div></div>`}
+function renderSettings(){document.getElementById('page-settings').innerHTML=`<div class="card" style="margin-bottom:16px"><div class="section-title"><h2>Piso salarial geral (opcional)</h2></div><div class="field" style="max-width:350px"><label>Piso salarial (R$)</label><input type="number" min="0" step="0.01" value="${db.settings.salaryFloor||''}" onchange="setSalaryFloor(this.value)"></div><p class="notice">O piso gera alertas, sem alterar a regressão. Não substitui a análise dos pisos específicos de categorias, convenções e acordos coletivos e demais regras aplicáveis.</p>${revisionNotice('Valores abaixo do piso',salaryFloorIssues(),true)}</div><div class="card"><div class="section-title"><div><h2>Dados e backup</h2><p>O sistema salva automaticamente no navegador.</p></div></div><div class="settings-block"><div class="mini-stat"><span>Versão do sistema</span><b>${esc(db.version||'0.1.0')}</b></div><div class="mini-stat"><span>Chave local</span><b>${STORAGE}</b></div></div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-primary" onclick="exportBackup()">⇩ Exportar JSON</button><label class="btn btn-secondary">⇧ Importar JSON<input type="file" accept="application/json" onchange="importBackup(this)" hidden></label><button class="btn btn-danger" onclick="resetDb()">Zerar todos os dados</button></div></div>`}
 function saveSettings(){db.settings.salaryAmplitude=Number(setAmp.value||0)/100;db.settings.classProgression=Number(setProg.value||0);db.settings.salarySteps=Math.max(5,Math.min(30,Math.round(Number(setSteps.value||10))));db.settings.modelSalaryStep=Math.min(db.settings.salarySteps,Math.max(1,Math.round(Number(setModelStep.value||1))));saveDb();toast('Parâmetros salvos')}
 
 function reportDate(){return new Date().toLocaleString('pt-BR')}
@@ -3631,7 +3731,7 @@ function jobDescriptionsExcelRows(management=false){
 }
 function reportSheets(){
  const D=implementationReportData(), sheets=[];
- sheets.push({name:'Resumo',rows:[['RH Performa - Implantação de Cargos e Salários'],['Gerado em',reportDate()],['Status',db.implementationLocked?'Implantação finalizada':'Implantação aberta'],['Cargos ativos',D.active.length],['Colaboradores',(db.employees||[]).length],['Fatores',(db.factors||[]).length],['Modelo de mercado',modelLabel(db.marketAnalysis?.selectedModel||'exponential')],['Referência de mercado',db.marketAnalysis?.source==='median'?'Mediana':'Média'],['Quantidade de classes',D.pc?.rows?.length||0],['Quantidade de Steps',D.salary?.stepCount||0]]});
+ sheets.push({name:'Resumo',rows:[['RH Performa - Implantação de Cargos e Salários'],['Gerado em',reportDate()],['Status',db.implementationLocked?'Implantação finalizada':'Implantação aberta'],['Cargos ativos',D.active.length],['Colaboradores',(db.employees||[]).length],['Fatores',(db.factors||[]).length],['Modelo de mercado',modelLabel(db.marketAnalysis?.selectedModel||'exponential')],['Referência de mercado',db.marketAnalysis?.source==='median'?'Mediana':'Média'],['Quantidade de classes',D.pc?.rows?.length||0],['Quantidade de Steps',D.salary?.stepCount||0],['Piso geral (opcional)',Number(db.settings.salaryFloor||0)||'Não informado'],['Colaboradores com aumento',frameworkIndicators().increase],['Colaboradores sem alteração',frameworkIndicators().unchanged],['Colaboradores acima da faixa',frameworkIndicators().above],['Enquadramentos pendentes',frameworkIndicators().pending],['Impacto mensal sem encargos',frameworkIndicators().monthly],['Impacto mensal com encargos',frameworkIndicators().monthly*(1+Number(db.settings.frameworkChargesPct||0)/100)],['Impacto anual estimado sem encargos (12 meses)',frameworkIndicators().monthly*12],['Impacto anual estimado com encargos (12 meses)',frameworkIndicators().monthly*12*(1+Number(db.settings.frameworkChargesPct||0)/100)]]});
  sheets.push({name:'Cadastros',rows:[['Tipo','Valor'],['Ano de criação da tabela salarial',salaryTableCreationYear()],...(db.units||[]).map(x=>['Unidade',x]),...(db.departments||[]).map(x=>['Departamento',x]),...(db.statuses||[]).map(x=>['Status da descrição',x]),...(db.contractModels||[]).map(x=>['Modelo de contrato',x]),...(db.educations||[]).map(x=>['Escolaridade',x]),...(db.jobComplexityLevels||[]).map(x=>['Nível de complexidade do cargo',x]),...(db.experienceLevels||[]).map(x=>['Experiência',x]),...(db.mandatoryTrainings||[]).map(x=>['Treinamento obrigatório',x]),...(db.technicalCompetencies||[]).map(x=>['Competência técnica',x]),...(db.behavioralCompetencies||[]).map(x=>['Competência comportamental',x]),...(db.organizationalCompetencies||[]).map(x=>['Competência organizacional',x])]});
  sheets.push({name:'Cargos',rows:[['Cargo','CBO','Status da descrição','Não continuará','Salários cadastrados','Média salarial'],...D.active.map(j=>[jobDisplayName(j),String((j.cboProposed||'').trim()||(j.cboCurrent||'').trim()),j.status||'',jobIsDiscontinued(j)?'Sim':'Não',jobSalaryValues(j).map(Number).join(' | '),jobAverageSalary(j)])]});
  sheets.push({name:'Organograma',rows:orgChartExcelRows(false)});
@@ -3644,13 +3744,14 @@ function reportSheets(){
  const evalRows=[evalHead];
  D.active.forEach(j=>{const cargo=jobDisplayName(j),e=(db.evaluations||[]).find(x=>cargoKey(x.cargo)===cargoKey(cargo));evalRows.push([cargo,...(db.factors||[]).map(f=>reportGradeText(f,e)),...(db.factors||[]).map(f=>Number(e?.grades?.[f.id]?.points||0)),Number(e?.total||0)])});
  sheets.push({name:'Avaliação por Pontos',rows:evalRows});
- sheets.push({name:'Classificação',rows:[['Posição','Cargo','Pontos'],...D.classification.map((e,i)=>[i+1,e.cargo,Number(e.total||0)])]});
+ sheets.push({name:'Classificação',rows:[['Posição','Cargo','Pontos','Classe','Situação'],...D.classification.map((e,i)=>[i+1,e.cargo,Number(e.total||0),classForProposedJob(e.cargo)?.class??'',!db.implementationLocked&&!evaluationValid(e)?'Avaliação pendente/inválida':''])]});
  const rh=['Cargo','Média salário atual','Pontos',...(db.researchMarketNames||[]),'Média','Mediana','Desvio padrão','DP +','DP -','1º Quartil','3º Quartil','% Média','% Mediana'];
  const rr=[rh];D.research.forEach(r=>{const st=researchStats(r.marketValues||[]),cur=avgCurrentSalary(r.cargo,r.currentSalary);rr.push([r.cargo,cur,Number(r.points||0),...(r.marketValues||[]).map(Number),st.mean,st.median,st.std,st.stdPlus,st.stdMinus,st.q1,st.q3,st.mean?cur/st.mean-1:'',st.median?cur/st.median-1:''])});sheets.push({name:'Pesquisa Salarial',rows:rr});
  sheets.push({name:'Classes Salariais',rows:[['Classe','Pontuação mínima','Ponto médio','Pontuação máxima'],...(D.pc?.rows||[]).map(r=>[r.class,r.min,r.midPoint,r.max])]});
  const ma=[['Modelo','Parâmetro','Valor']];if(D.models?.linear){ma.push(['Reta','a',D.models.linear.a],['Reta','b',D.models.linear.b],['Reta','R²',D.models.linear.r2])}if(D.models?.exponential){ma.push(['Exponencial','A',D.models.exponential.A],['Exponencial','B',D.models.exponential.B],['Exponencial','R²',D.models.exponential.r2])}ma.push(['Selecionado','Modelo',modelLabel(db.marketAnalysis?.selectedModel||'exponential')]);sheets.push({name:'Análise de Mercado',rows:ma});
  if(D.salary)sheets.push({name:'Tabela Salarial',rows:[['Classe','Ponto médio',...Array.from({length:D.salary.stepCount},(_,i)=>'Step '+(i+1))],...D.salary.rows.map(r=>[r.class,r.midPoint,...r.steps])]});
- sheets.push({name:'Enquadramento',rows:[['Nome','Cargo atual','Salário atual','Cargo proposto','Classe','Step','Salário proposto','Impacto R$','Impacto %'],...(db.employees||[]).map(e=>[e.name||'',e.currentJob||'',Number(e.currentSalary||0),e.proposedJob||'',e.class||'',e.step||'',Number(e.newSalary||0),Number(e.impact||0),Number(e.impactPct||0)])]});
+ sheets.push({name:'Enquadramento',rows:[['Nome','Cargo atual','Salário atual','Cargo proposto','Classe','Step','Salário proposto','Impacto R$','Impacto %','Situação','Justificativa Step 0'],...(db.employees||[]).map(e=>[e.name||'',e.currentJob||'',Number(e.currentSalary||0),e.proposedJob||'',e.class||'',e.step??'',Number(e.newSalary||0),Number(e.impact||0),Number(e.impactPct||0),e.frameworkReviewRequired?'Revisar':e.step===0?'Acima da faixa':'',e.step===0?e.manualSalaryNote||'':''])]});
+ if(salaryFloorIssues(D.salary).length)sheets.push({name:'Alertas de piso',rows:[['Alerta não impeditivo'],...salaryFloorIssues(D.salary).map(x=>[x])]});
  const arch=[['Modelo de carreira',db.architecture?.mode==='Y'?'Carreira em Y':'Carreira Linear'],[],['Ordem','Carreira Gestão','Carreira Especialista']];const a=db.architecture?.management||[],b=db.architecture?.specialist||[];for(let i=0;i<Math.max(a.length,b.length);i++)arch.push([i+1,a[i]||'',b[i]||'']);sheets.push({name:'Arquitetura',rows:arch});
  return sheets;
 }
@@ -3875,7 +3976,7 @@ function exportBackup(){
    alert('Não foi possível exportar o backup JSON da Implantação: '+(err?.message||err));
  }
 }
-function importBackup(inp){const f=inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{db=JSON.parse(r.result);normalizeJobSalaries();saveDb();render('settings');toast('Backup importado')}catch(e){alert('Arquivo JSON inválido.')}};r.readAsText(f)}
+function importBackup(inp){const f=inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{db=hydrateProjectData(JSON.parse(r.result));normalizeJobSalaries();saveDb();render('settings');toast('Backup importado')}catch(e){alert('Arquivo JSON inválido.')}};r.readAsText(f)}
 function resetDb(){if(confirm('Restaurar o sistema para o estado inicial zerado? Todos os dados cadastrados serão perdidos.')){db=structuredClone(SEED);normalizeJobSalaries();saveDb();render('settings');toast('Dados restaurados')}}
 function download(blob,name){
  try{
@@ -3897,7 +3998,7 @@ function download(blob,name){
  }
 }
 function csv(rows){return '\ufeff'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(';')).join('\n')}
-function exportCsv(type){let rows=[];if(type==='classification'){const active=activeJobNames();rows=[['Posição','Cargo','Pontos'],...db.evaluations.filter(e=>active.has(cargoKey(e.cargo))).slice().sort((a,b)=>{const diff=roundedPoints(a.total)-roundedPoints(b.total);return diff||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')}).map((e,i)=>[i+1,e.cargo,roundedPoints(e.total)])]}if(type==='salary'){const st=salaryStructure();const cls=st?.rows||db.classes;const count=st?.stepCount||Math.max(5,Number(db.settings.salarySteps||10));rows=[['Classe','Ponto médio',...Array.from({length:count},(_,i)=>'Step '+(i+1))],...cls.map(c=>[c.class,c.midPoint,...(c.steps||[])])]}if(type==='framework'){rows=[['Nome','Cargo atual','Salário atual','Cargo proposto','Classe','Step','Salário proposto','Impacto R$','Impacto %'],...db.employees.map(e=>[e.name,e.currentJob,e.currentSalary,e.proposedJob,e.class,e.step,e.newSalary,e.impact,e.impactPct])]}if(type==='research'){ensureResearchStructure();rows=[['Cargo','Média do salário atual','Pontos',...db.researchMarketNames,'Média','Mediana','Desvio padrão','Desvio padrão +','Desvio padrão -','1º Quartil','3º Quartil','% Média','% Mediana'],...db.research.map(r=>{const mv=Array.isArray(r.marketValues)?r.marketValues:Array.from({length:6},(_,i)=>Number(r.comparisons?.[i]?.value||0));const st=researchStats(mv);return [r.cargo,avgCurrentSalary(r.cargo,r.currentSalary),r.points,...mv,st.mean,st.median,st.std,st.stdPlus,st.stdMinus,st.q1,st.q3,st.mean?avgCurrentSalary(r.cargo,r.currentSalary)/st.mean-1:'',st.median?avgCurrentSalary(r.cargo,r.currentSalary)/st.median-1:'']})]}download(new Blob([csv(rows)],{type:'text/csv;charset=utf-8'}),'rh-performa-'+type+'.csv')}
+function exportCsv(type){let rows=[];if(type==='classification'){const active=activeJobNames();rows=[['Posição','Cargo','Pontos','Classe','Situação'],...db.evaluations.filter(e=>active.has(cargoKey(e.cargo))).slice().sort((a,b)=>{const diff=Number(a.total)-Number(b.total);return diff||String(a.cargo||'').localeCompare(String(b.cargo||''),'pt-BR')}).map((e,i)=>[i+1,e.cargo,Number(e.total),classForProposedJob(e.cargo)?.class??'',!db.implementationLocked&&!evaluationValid(e)?'Avaliação pendente/inválida':''])]}if(type==='salary'){const st=salaryStructure();const cls=st?.rows||(db.implementationLocked?db.classes:[]);const count=st?.stepCount||Math.max(5,Number(db.settings.salarySteps||10));rows=[['Classe','Ponto médio',...Array.from({length:count},(_,i)=>'Step '+(i+1))],...cls.map(c=>[c.class,c.midPoint,...(c.steps||[])])]}if(type==='framework'){rows=[['Nome','Cargo atual','Salário atual','Cargo proposto','Classe','Step','Salário proposto','Impacto R$','Impacto %','Situação','Justificativa Step 0'],...db.employees.map(e=>[e.name,e.currentJob,e.currentSalary,e.proposedJob,e.class,e.step,e.newSalary,e.impact,e.impactPct,e.frameworkReviewRequired?'Revisar':e.step===0?'Acima da faixa':'',e.step===0?e.manualSalaryNote||'':''])]}if(type==='research'){ensureResearchStructure();rows=[['Cargo','Média do salário atual','Pontos',...db.researchMarketNames,'Média','Mediana','Desvio padrão','Desvio padrão +','Desvio padrão -','1º Quartil','3º Quartil','% Média','% Mediana'],...db.research.filter(r=>activeJobNames().has(cargoKey(r.cargo))).map(r=>{const mv=Array.isArray(r.marketValues)?r.marketValues:Array.from({length:6},(_,i)=>Number(r.comparisons?.[i]?.value||0));const st=researchStats(mv);return [r.cargo,avgCurrentSalary(r.cargo,r.currentSalary),r.points,...mv,st.mean,st.median,st.std,st.stdPlus,st.stdMinus,st.q1,st.q3,st.mean?avgCurrentSalary(r.cargo,r.currentSalary)/st.mean-1:'',st.median?avgCurrentSalary(r.cargo,r.currentSalary)/st.median-1:'']})]}download(new Blob([csv(rows)],{type:'text/csv;charset=utf-8'}),'rh-performa-'+type+'.csv')}
 
 
 const mgmtMeta={
@@ -3932,7 +4033,7 @@ function mgmtDate(){return new Date().toISOString().slice(0,10)}
 
 function managementJobClassSnapshot(jobName){
  const ev=(db.evaluations||[]).find(e=>cargoKey(e.cargo)===cargoKey(jobName));
- if(!ev)return {points:null,classNo:null};
+ if(!ev||(!legacyApproved()&&(!activeJobNames().has(cargoKey(jobName))||!evaluationValid(ev))))return {points:null,classNo:null};
  const k=klass(Number(ev.total));
  return {points:Number(ev.total||0),classNo:k?.class??null};
 }
@@ -3944,10 +4045,11 @@ function createManagementSnapshot(force=false){
  if(!Array.isArray(db.management.jobDescriptions))db.management.jobDescriptions=[];
 
  let changed=false;
+ const existingManagement=!!(db.management.snapshotMeta?.createdAt||db.management.jobs.length||db.management.employees.length||db.management.salaryYears?.length||db.management.movements?.length);
 
  // Cargos: copia da Implantação apenas quando a Gestão ainda não possui nenhum cargo.
  // Depois da primeira cópia, a Gestão passa a ser independente.
- if(force || (db.management.jobs.length===0 && (db.jobs||[]).length>0)){
+ if(force || (!existingManagement && db.management.jobs.length===0 && (db.jobs||[]).length>0)){
    db.management.jobs=(db.jobs||[]).map(j=>{
      const name=jobDisplayName(j);
      const cls=managementJobClassSnapshot(name);
@@ -3965,7 +4067,7 @@ function createManagementSnapshot(force=false){
 
  
  // Descrições de cargos: cópia independente da Implantação.
- if(force || (db.management.jobDescriptions.length===0 && (db.jobDescriptions||[]).length>0)){
+ if(force || (!existingManagement && db.management.jobDescriptions.length===0 && (db.jobDescriptions||[]).length>0)){
    db.management.jobDescriptions=JSON.parse(JSON.stringify(db.jobDescriptions||[]));
    db.management.jobDescriptions.forEach(d=>{
      d.id=d.id||uid('mjd');
@@ -3977,12 +4079,12 @@ function createManagementSnapshot(force=false){
  }
 
 // Colaboradores: mesma regra, sem sobrescrever alterações já feitas na Gestão.
- if(force || (db.management.employees.length===0 && (db.employees||[]).length>0)){
+ if(force || (!existingManagement && db.management.employees.length===0 && (db.employees||[]).length>0)){
    db.management.employees=(db.employees||[]).map(e=>{
      const finalJob=e.proposedJob||e.currentJob||'';
      const jobCls=managementJobClassSnapshot(finalJob);
      const finalClass=Number(e.class||jobCls.classNo||0)||null;
-     const finalStep=mgmtStepNumber(e.step);
+     const finalStep=e.step===0?0:mgmtStepNumber(e.step);
      const finalSalary=Number(e.newSalary||0)>0?Number(e.newSalary):Number(e.currentSalary||0);
      return structuredClone({
        ...e,
@@ -4002,6 +4104,7 @@ function createManagementSnapshot(force=false){
  }
 
  if(changed || !db.management.snapshotMeta?.createdAt){
+   if(!db.management.approvedMethodV10)db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:salaryTableCreationYear(),signature:structuredClone(mgmtImplementationSignature())};
    db.management.snapshotMeta={
      ...(db.management.snapshotMeta||{}),
      createdAt:db.management.snapshotMeta?.createdAt||new Date().toISOString(),
@@ -4070,7 +4173,7 @@ function cloneMgmtSalaryYearFrom(base,year,adjustment=0){
 function ensureMgmtSalaryTimeline(){
  if(!db.management||typeof db.management!=='object')return;
  if(!Array.isArray(db.management.salaryYears))db.management.salaryYears=[];
- const baseYear=salaryTableCreationYear(),currentYear=mgmtSystemCurrentYear();
+ const baseYear=Number(db.management.approvedMethodV10?.baseYear||salaryTableCreationYear()),currentYear=mgmtSystemCurrentYear();
 
  // Normaliza registros existentes e elimina duplicidades por ano.
  // Para o ano-base, prioriza o registro da Implantação.
@@ -4106,7 +4209,7 @@ function ensureMgmtSalaryTimeline(){
    String(base.source||'').toLowerCase().includes('implant')
  );
 
- if(!base || !baseLooksLikeImplantation){
+ if(!base || (!baseLooksLikeImplantation&&!db.management.snapshotMeta?.createdAt)){
    const freshBase=snapshotCurrentSalaryTable(baseYear);
    if(freshBase){
      freshBase.year=baseYear;
@@ -4119,14 +4222,7 @@ function ensureMgmtSalaryTimeline(){
      db.management.salaryYears.push(freshBase);
      base=freshBase;
    }
- }else{
-   base.year=baseYear;
-   base.effectiveDate=base.effectiveDate||`${baseYear}-01-01`;
-   base.adjustment=0;
-   base.adjustmentType='Implantação';
-   base.source='Implantação';
-   base.note='Tabela-base criada a partir da implantação.';
- }
+ } // Tabela-base existente: manter seus metadados e valores aprovados.
 
  db.management.salaryYears.sort((a,b)=>Number(a.year)-Number(b.year));
 
@@ -4174,7 +4270,7 @@ function ensureManagementData(){
 
  // V8.43: corrige a cópia histórica das descrições vindas da Implantação.
  // A correção roda apenas uma vez. Descrições já editadas na Gestão são preservadas.
- if(db.implementationLocked && !db.management.snapshotMeta.jobDescriptionsRepairedV843){
+ if(db.implementationLocked && !db.management.snapshotMeta.jobDescriptionsRepairedV843 && !db.management.jobDescriptions.length){
    const mgmtJobsByImplKey=new Map(
      (db.management.jobs||[])
        .filter(j=>j.managementOrigin==='implantation'||j.implementationJobName)
@@ -4241,7 +4337,7 @@ function ensureManagementData(){
 
  // Migra colaboradores antigos para o resultado final da Implantação.
  // A flag é marcada ANTES da conversão para impedir reentrada quando a tabela salarial é consultada.
- if(db.implementationLocked && !db.management.snapshotMeta.placementMigrationV67){
+ if(db.implementationLocked && !db.management.snapshotMeta.placementMigrationV67 && !db.management.employees.length){
    db.management.snapshotMeta.placementMigrationV67=true;
    const implantationPeople=db.employees||[];
 
@@ -4316,9 +4412,10 @@ function mgmtCurrentYearData(){
 }
 
 function mgmtStepNumber(value){
- const m=String(value??'').match(/\d+/);
- const n=m?Number(m[0]):Number(value);
- return Number.isFinite(n)&&n>0?Math.trunc(n):null;
+ if(value===null||value===undefined||String(value).trim()==='')return null;
+ const m=String(value).match(/^(?:Step\s*)?(\d+)$/i);
+ const n=m?Number(m[1]):NaN;
+ return Number.isInteger(n)&&n>=0?n:null;
 }
 function mgmtSalaryRow(classNo){
  const y=mgmtCurrentYearData();
@@ -4360,7 +4457,7 @@ function mgmtEmployeePlacement(e){
  }
 
  const salary=classNo&&stepNo?mgmtSalaryForPlacement(classNo,stepNo):null;
- return {classNo,stepNo,salary:Number.isFinite(Number(salary))?Number(salary):Number(e?.currentSalary||0)};
+ return {classNo,stepNo,salary:salary!=null&&Number.isFinite(Number(salary))?Number(salary):Number(e?.currentSalary||0)};
 }
 function mgmtEmployeeCurrentSalary(e){
  return mgmtEmployeePlacement(e).salary;
@@ -4691,7 +4788,7 @@ function saveMgmtAdjustmentEdit(year){
 function mgmtEmployeeStepOptions(classNo,selectedStep){
  const row=mgmtSalaryRow(classNo);
  if(!row?.steps?.length)return '<option value="">Selecione o cargo primeiro</option>';
- const manual=`<option value="0" ${Number(selectedStep)===0?'selected':''}>Step 0 — Salário manual</option>`;
+ const manual=`<option value="0" ${selectedStep!=null&&String(selectedStep)!==''&&Number(selectedStep)===0?'selected':''}>Step 0 — Salário manual</option>`;
  return '<option value="">Selecione o Step</option>'+manual+row.steps.map((v,i)=>`<option value="${i+1}" ${Number(selectedStep)===i+1?'selected':''}>Step ${i+1} — ${brl(v)}</option>`).join('');
 }
 function refreshMgmtEmployeePlacement(preserveStep=false){
@@ -4712,7 +4809,7 @@ function refreshMgmtEmployeePlacement(preserveStep=false){
  const desired=preserveStep?mgmtStepNumber(stepSelect.dataset.initialStep||stepSelect.value):null;
  stepSelect.innerHTML=mgmtEmployeeStepOptions(cls.class,desired);
  stepSelect.disabled=false;
- if(desired)stepSelect.value=String(desired);
+ if(desired!=null)stepSelect.value=String(desired);
  refreshMgmtEmployeeSalary();
 }
 function refreshMgmtEmployeeSalary(){
@@ -5122,14 +5219,15 @@ function mgmtJobEvalRecord(cargo,create=false){
  if(!e&&create){e={cargo,grades:{},total:0};db.management.jobEvaluations.push(e)}
  return e;
 }
+function mgmtEvaluationFactors(){return db.management?.approvedMethodV10?.factors||db.factors||[];}
+function mgmtEvaluationClassRows(){return db.management?.approvedMethodV10?.classes||pointClassCalc()?.rows||[];}
 function mgmtRecomputeJobEvaluation(e){
- e.total=(db.factors||[]).reduce((s,f)=>s+Number(e.grades?.[f.id]?.points||0),0);
+ const factors=mgmtEvaluationFactors();
+ e.total=factors.reduce((s,f)=>s+Number(e.grades?.[f.id]?.points||0),0);
  const j=mgmtJobs().find(x=>cargoKey(jobDisplayName(x))===cargoKey(e.cargo));
  if(j){
    j.managementPoints=Number(e.total||0);
-   const pc=pointClassCalc();
-   const p=roundedPoints(e.total);
-   const row=pc?.rows?.find((r,i)=>p>=r.min-1e-9&&(i===pc.rows.length-1?p<=r.max+1e-9:p<r.max-1e-9))||null;
+   const row=evaluationValid(e,factors)?classifyPoints(e.total,mgmtEvaluationClassRows()):null;
    j.managementClass=row?Number(row.class):null;
  }
  return e.total;
@@ -5139,15 +5237,15 @@ function renderMgmtJobEvaluation(){
  const jobs=mgmtNewJobs();
  const el=document.getElementById('mgmt-page-jobevaluation');
  if(!jobs.length){el.innerHTML='<div class="card empty">Nenhum cargo novo criado na Gestão. Os cargos originados da Implantação não aparecem nesta aba.</div>';return}
- if(!(db.factors||[]).length){el.innerHTML='<div class="card empty">A Implantação não possui fatores de avaliação disponíveis.</div>';return}
+ if(!mgmtEvaluationFactors().length){el.innerHTML='<div class="card empty">A Implantação não possui fatores de avaliação disponíveis.</div>';return}
  el.innerHTML=`<div class="card"><div class="section-title"><div><h2>Avaliação por Pontos — novos cargos</h2><p>Somente cargos criados na Gestão. Os fatores e graus seguem a metodologia consolidada na Implantação, mas as respostas ficam salvas exclusivamente na Gestão.</p></div></div>
  <div class="notice" style="margin-bottom:14px"><b>Classe automática:</b> ao concluir a avaliação, a pontuação do novo cargo é comparada às faixas salariais aprovadas na Implantação e a classe é definida automaticamente.</div>
- <div class="table-wrap"><table class="table" style="min-width:${Math.max(900,520+(db.factors.length*190))}px"><thead><tr><th>Cargo</th>${db.factors.map(f=>`<th>${esc(f.name)}</th>`).join('')}<th class="num">Pontos</th><th>Classe</th></tr></thead><tbody>
- ${jobs.map(j=>{const cargo=jobDisplayName(j),e=mgmtJobEvalRecord(cargo);return `<tr><td><b>${esc(cargo)}</b></td>${db.factors.map(f=>{const saved=e?.grades?.[f.id]?.grade??'';return `<td><select onchange="setMgmtJobFactorGrade('${encodeURIComponent(cargo)}','${esc(f.id)}',this.value)"><option value="">Selecione</option><option value="NA" ${String(saved).toUpperCase()==='N/A'?'selected':''}>Não se aplica — 0 pts</option>${(f.levels||[]).map((l,i)=>`<option value="${i}" ${String(saved)===String(l.grade)?'selected':''}>Grau ${esc(l.grade)} — ${esc(String(l.label||'').replace(new RegExp('^'+String(l.grade)+'[-–— ]*','i'),''))} (${Math.round(Number(l.points||0))} pts)</option>`).join('')}</select></td>`}).join('')}<td class="num"><b>${Number(e?.total||0)>0?Math.round(e.total):'—'}</b></td><td>${j.managementClass?`<span class="badge badge-purple">Classe ${j.managementClass}</span>`:'—'}</td></tr>`}).join('')}
+ <div class="table-wrap"><table class="table" style="min-width:${Math.max(900,520+(mgmtEvaluationFactors().length*190))}px"><thead><tr><th>Cargo</th>${mgmtEvaluationFactors().map(f=>`<th>${esc(f.name)}</th>`).join('')}<th class="num">Pontos</th><th>Classe</th></tr></thead><tbody>
+ ${jobs.map(j=>{const cargo=jobDisplayName(j),e=mgmtJobEvalRecord(cargo);return `<tr><td><b>${esc(cargo)}</b></td>${mgmtEvaluationFactors().map(f=>{const saved=e?.grades?.[f.id]?.grade??'';return `<td><select onchange="setMgmtJobFactorGrade('${encodeURIComponent(cargo)}','${esc(f.id)}',this.value)"><option value="">Selecione</option><option value="NA" ${String(saved).toUpperCase()==='N/A'?'selected':''}>Não se aplica — 0 pts</option>${(f.levels||[]).map((l,i)=>`<option value="${i}" ${String(saved)===String(l.grade)?'selected':''}>Grau ${esc(l.grade)} — ${esc(String(l.label||'').replace(new RegExp('^'+String(l.grade)+'[-–— ]*','i'),''))} (${Math.round(Number(l.points||0))} pts)</option>`).join('')}</select></td>`}).join('')}<td class="num"><b>${Number(e?.total||0)>0?Math.round(e.total):'—'}</b></td><td>${j.managementClass?`<span class="badge badge-purple">Classe ${j.managementClass}</span>`:'—'}</td></tr>`}).join('')}
  </tbody></table></div></div>`;
 }
 function setMgmtJobFactorGrade(encodedCargo,factorId,value){
- const cargo=decodeURIComponent(encodedCargo),factor=(db.factors||[]).find(f=>f.id===factorId);if(!factor)return;
+ const cargo=decodeURIComponent(encodedCargo),factor=mgmtEvaluationFactors().find(f=>f.id===factorId);if(!factor)return;
  const e=mgmtJobEvalRecord(cargo,true);e.grades=e.grades||{};
  if(value==='')delete e.grades[factorId];
  else if(value==='NA')e.grades[factorId]={grade:'N/A',points:0};
@@ -5214,7 +5312,7 @@ function filterMgmtMovements(value){
 
 function mgmtClassForJob(jobName){
  const j=mgmtJobs().find(x=>cargoKey(jobDisplayName(x))===cargoKey(jobName));
- if(!j || !Number.isFinite(Number(j.managementClass)))return null;
+ if(!j || !Number.isFinite(Number(j.managementClass))||Number(j.managementClass)<=0)return null;
  return {class:Number(j.managementClass),points:Number(j.managementPoints||0)};
 }
 function mgmtNearestStep(classNo,salary){
@@ -5244,7 +5342,7 @@ function downloadMgmtCsv(filename,rows){
  const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 function exportMgmtPeople(){
- const rows=[['Nome','Cargo','Classe','Step','Salário atual','Modelo de contrato','Admissão','Demissão','Status'],...mgmtEmployees().map(e=>{const p=mgmtEmployeePlacement(e),active=mgmtEmployeeActive(e);return [e.name,e.currentJob,p.classNo||'',p.stepNo||'',p.salary, e.contractModel||'',formatAdmission(e.admission),active?'':formatAdmission(db.management.employeeStatus[mgmtEmployeeKey(e)]?.date||''),active?'Ativo':'Desligado']})];
+ const rows=[['Nome','Cargo','Classe','Step','Salário atual','Modelo de contrato','Admissão','Demissão','Status','Justificativa Step 0'],...mgmtEmployees().map(e=>{const p=mgmtEmployeePlacement(e),active=mgmtEmployeeActive(e);return [e.name,e.currentJob,p.classNo||'',p.stepNo??'',p.salary, e.contractModel||'',formatAdmission(e.admission),active?'':formatAdmission(db.management.employeeStatus[mgmtEmployeeKey(e)]?.date||''),active?'Ativo':'Desligado',p.stepNo===0?e.manualSalaryNote||'':'']})];
  downloadMgmtCsv('Gestao_Colaboradores.csv',rows);
 }
 function exportMgmtJobs(){
@@ -5256,12 +5354,13 @@ function exportMgmtMovements(){
  downloadMgmtCsv('Gestao_Movimentacoes.csv',rows);
 }
 function exportMgmtSalary(){
- const y=mgmtCurrentYearData();if(!y)return alert('Nenhuma tabela salarial disponível.');
+ const y=db.management.salaryYears.find(x=>Number(x.year)===Number(window.mgmtViewedSalaryYear||mgmtSystemCurrentYear()))||mgmtCurrentYearData();if(!y)return alert('Nenhuma tabela salarial disponível.');
  const rows=[['Classe','Ponto médio',...Array.from({length:y.steps},(_,i)=>`Step ${i+1}`)],...(y.rows||[]).map(r=>[r.class,r.midPoint,...r.steps])];
  downloadMgmtCsv(`Tabela_Salarial_${y.year}.csv`,rows);
 }
 
 function mgmtImplementationSignature(){
+ if(db.management?.approvedMethodV10?.signature)return {...structuredClone(db.management.approvedMethodV10.signature),implementationLocked:!!db.implementationLocked};
  const implementationJobs=(db.jobs||[]).map(j=>({
    name:cargoKey(jobDisplayName(j)),
    discontinued:!!jobIsDiscontinued(j),
@@ -5393,6 +5492,7 @@ function importManagementBackup(input){
      }
 
      const incoming=structuredClone(pkg.management);
+     if(incoming&&!incoming.approvedMethodV10&&db.management?.approvedMethodV10)incoming.approvedMethodV10=structuredClone(db.management.approvedMethodV10);
      if(!incoming||typeof incoming!=='object')throw new Error('Dados de Gestão inválidos.');
      if(!Array.isArray(incoming.jobs)||!Array.isArray(incoming.employees)||!Array.isArray(incoming.salaryYears)){
        throw new Error('O backup não contém a estrutura mínima esperada de cargos, colaboradores e tabelas salariais.');
@@ -5574,7 +5674,7 @@ function buildProjectPayload(){
  return {
    format:PROJECT_FORMAT,
    formatVersion:PROJECT_FORMAT_VERSION,
-   appVersion:'9.17.2',
+   appVersion:'10.0.0',
    savedAt:new Date().toISOString(),
    companyLogo:projectCompanyLogo||'',
    data:db
@@ -5701,11 +5801,12 @@ function hydrateProjectData(raw){
  if(!next.management.jobStatus||typeof next.management.jobStatus!=='object')next.management.jobStatus={};
  if(!next.management.snapshotMeta||typeof next.management.snapshotMeta!=='object')next.management.snapshotMeta={};
 
- next.version='9.17.2';
+ next.version='10.0.0';
  return next;
 }
 function refreshWholeAppAfterProjectLoad(){
  normalizeJobSalaries();
+ if(!db.implementationLocked){const before=JSON.stringify([db.evaluations,db.employees,db.research]);syncRevisedCalculations();if(before!==JSON.stringify([db.evaluations,db.employees,db.research]))saveDb();}
  applyPortalLogo();
  document.getElementById('implementationApp').style.display='none';
  document.getElementById('managementApp').style.display='none';
@@ -5729,7 +5830,7 @@ async function newProjectFile(){
 async function consumeProjectText(text,name='',handle=null){
  let payload;
  try{payload=JSON.parse(text)}catch(e){throw new Error('O arquivo não contém um projeto RH Performa válido.');}
- if(!payload||payload.format!==PROJECT_FORMAT)throw new Error('Formato de arquivo não reconhecido. Selecione um arquivo .rhperforma criado pela Versão 9.');
+ if(!payload||payload.format!==PROJECT_FORMAT)throw new Error('Formato de arquivo não reconhecido. Selecione um arquivo .rhperforma compatível.');
  if(Number(payload.formatVersion)!==PROJECT_FORMAT_VERSION)throw new Error('Esta versão do arquivo de projeto não é compatível com o aplicativo.');
 
  projectBootstrapping=true;
