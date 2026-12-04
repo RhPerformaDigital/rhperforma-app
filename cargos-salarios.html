@@ -1193,7 +1193,7 @@ function backManagementToPortal(){
 }
 function futureManagement(){openManagement()}
 
-const SEED={"app":"RH Performa - Cargos e Salários por Pontos","version":"10.0.0","units":[],"departments":[],"statuses":["Pendente","Em andamento","Em revisão","Concluída"],"educations":["Ensino Fundamental Incompleto","Ensino Fundamental Completo","Ensino Médio Incompleto","Ensino Médio Completo","Ensino Superior Cursando","Ensino Superior Completo","Pós-graduação/MBA Cursando","Pós-graduação/MBA Completo","Mestrado Cursando","Mestrado Completo","Doutorado Cursando","Doutorado Completo"],"experiences":[],"factors":[],"evaluations":[],"classes":[],"jobs":[],"employees":[],"research":[],"contractModels":[],"architecture":{"mode":"LINEAR","management":[],"specialist":[]},"researchMarketNames":["Mercado 1","Mercado 2","Mercado 3","Mercado 4","Mercado 5","Mercado 6"],"marketAnalysis":{"source":"mean","selectedModel":"exponential"},"researchFinalized":false,"researchFinalizedAt":null,"researchFinalizedCargoKeys":[],"implementationLocked":false,"settings":{"evaluationType":"Exponencial","salaryAmplitude":0.1,"classProgression":1.2,"salarySteps":10,"modelSalaryStep":1,"frameworkChargesPct":0,"salaryTableCreationYear":new Date().getFullYear()}};
+const SEED={"app":"RH Performa - Cargos e Salários por Pontos","version":"10.0.1","units":[],"departments":[],"statuses":["Pendente","Em andamento","Em revisão","Concluída"],"educations":["Ensino Fundamental Incompleto","Ensino Fundamental Completo","Ensino Médio Incompleto","Ensino Médio Completo","Ensino Superior Cursando","Ensino Superior Completo","Pós-graduação/MBA Cursando","Pós-graduação/MBA Completo","Mestrado Cursando","Mestrado Completo","Doutorado Cursando","Doutorado Completo"],"experiences":[],"factors":[],"evaluations":[],"classes":[],"jobs":[],"employees":[],"research":[],"contractModels":[],"architecture":{"mode":"LINEAR","management":[],"specialist":[]},"researchMarketNames":["Mercado 1","Mercado 2","Mercado 3","Mercado 4","Mercado 5","Mercado 6"],"marketAnalysis":{"source":"mean","selectedModel":"exponential"},"researchFinalized":false,"researchFinalizedAt":null,"researchFinalizedCargoKeys":[],"implementationLocked":false,"settings":{"evaluationType":"Exponencial","salaryAmplitude":0.1,"classProgression":1.2,"salarySteps":10,"modelSalaryStep":1,"frameworkChargesPct":0,"salaryTableCreationYear":new Date().getFullYear()}};
 const STORAGE='rhPerformaPontosV3_14_ZERADO';
 const PROJECT_FORMAT='RH_PERFORMA_PROJECT';
 const PROJECT_FORMAT_VERSION=1;
@@ -1246,7 +1246,7 @@ if(db.management){
 }
 REQUIRED_EDUCATIONS.slice().reverse().forEach(x=>{if(!db.educations.includes(x)) db.educations.unshift(x)});
 saveDb();
-db.version='10.0.0';
+db.version='10.0.1';
 if(!Array.isArray(db.contractModels)) db.contractModels=[];
 const DEFAULT_JOB_COMPLEXITY_LEVELS=[
 'Estagiário',
@@ -1497,8 +1497,9 @@ function syncRevisedCalculations(){
  if((db.employees||[]).some(e=>e.proposedJob)){const st=salaryStructure();db.employees.forEach(e=>{if(e.proposedJob)recalculateFrameworkRecord(e,true,st);});}
 }
 function frameworkInvalid(e){return !!e.proposedJob&&(!e.class||e.step==null||e.frameworkReviewRequired||!Number.isFinite(Number(e.newSalary))||Number(e.newSalary)<Number(e.currentSalary));}
-function frameworkNote(i,value){if(db.implementationLocked)return;const e=db.employees[i];if(!e||e.step!==0||e.frameworkReviewRequired)return;e.manualSalaryNote=String(value||'').trim();saveDb();}
-function frameworkIndicators(){const arr=db.employees||[],valid=arr.filter(e=>e.proposedJob&&(db.implementationLocked||!frameworkInvalid(e)));return {monthly:valid.reduce((s,e)=>s+Number(e.impact||0),0),increase:valid.filter(e=>e.impact>0).length,unchanged:valid.filter(e=>Math.abs(Number(e.impact||0))<1e-9).length,above:valid.filter(e=>e.step===0).length,pending:arr.length-valid.length};}
+function frameworkMissingStepZeroNote(e){return e.step===0&&!String(e.manualSalaryNote||'').trim();}
+function frameworkNote(i,value){if(db.implementationLocked)return;const e=db.employees[i];if(!e||e.step!==0||e.frameworkReviewRequired)return;e.manualSalaryNote=String(value||'').trim();saveDb();const count=document.getElementById('frameworkPendingCount');if(count)count.textContent=String(frameworkIndicators().pending);}
+function frameworkIndicators(){const arr=db.employees||[],valid=arr.filter(e=>e.proposedJob&&(db.implementationLocked||!frameworkInvalid(e)));return {monthly:valid.reduce((s,e)=>s+Number(e.impact||0),0),increase:valid.filter(e=>e.impact>0).length,unchanged:valid.filter(e=>Math.abs(Number(e.impact||0))<1e-9).length,above:valid.filter(e=>e.step===0).length,pending:arr.filter(e=>!e.proposedJob||(!db.implementationLocked&&frameworkInvalid(e))||frameworkMissingStepZeroNote(e)).length};}
 
 function legacy_klass(total){const generated=salaryStructure();const list=generated?.rows?.length?generated.rows:db.classes;return list.find((c,i)=>total>=Number(c.min??-Infinity)&&(i===list.length-1?total<=Number(c.max??Infinity):total<Number(c.max??Infinity)))||list.slice().sort((a,b)=>a.midPoint-b.midPoint).find(c=>total<=c.midPoint)||list.at(-1)}
 function statusBadge(s){const z=(s||'').toLowerCase();const cl=z.includes('concl')?'badge-green':z.includes('revis')?'badge-purple':z.includes('andamento')?'badge-amber':'badge-red';return `<span class="badge ${cl}">${esc(s||'Pendente')}</span>`}
@@ -2424,7 +2425,7 @@ function implementationValidationIssues(){
  if(Array.isArray(db.employees) && db.employees.length){
    db.employees.forEach(e=>{
      if(!e.proposedJob||frameworkInvalid(e))issues.push(`Revise o enquadramento de ${e.name||'sem nome'}.`);
-     if(e.step===0&&!String(e.manualSalaryNote||'').trim())issues.push(`Justificativa obrigatória do Step 0: ${e.name}.`);
+     if(frameworkMissingStepZeroNote(e))issues.push(`Justificativa obrigatória do Step 0: ${e.name}.`);
      if(!String(e.name||'').trim()) issues.push('Existe colaborador sem nome preenchido.');
      if(!String(e.currentJob||'').trim()) issues.push(`Informe o cargo atual do colaborador "${e.name||'sem nome'}".`);
      if(!Number.isFinite(Number(e.currentSalary))||!(Number(e.currentSalary)>0)) issues.push(`Informe o salário base do colaborador "${e.name||'sem nome'}".`);
@@ -2492,7 +2493,7 @@ function requestReopenImplementation(){
 }
 
 function confirmReopenImplementation(){
- if(db.implementationLocked&&(db.management?.snapshotMeta?.createdAt||db.management?.jobs?.length||db.management?.employees?.length||db.management?.salaryYears?.length)&&!db.management.approvedMethodV10){db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:salaryTableCreationYear(),signature:structuredClone(mgmtImplementationSignature())};}
+ if(db.implementationLocked&&(db.management?.snapshotMeta?.createdAt||db.management?.jobs?.length||db.management?.employees?.length||db.management?.salaryYears?.length)&&!db.management.approvedMethodV10){db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:mgmtBaseYear(),signature:structuredClone(mgmtImplementationSignature())};}
  db.implementationLocked=false;
  db.implementationReopenedAt=new Date().toISOString();
  saveDb();closeModal();updateImplementationFinalizeButton();updatePortalManagementState();
@@ -3031,7 +3032,7 @@ function proposedJobOptions(selected=''){
      .map(j=>jobDisplayName(j))
      .filter(Boolean)
  )].sort((a,b)=>String(a).localeCompare(String(b),'pt-BR'));
- return `<option value="">Selecione</option><option value="__NA__">Não se aplica — 0 pontos</option>${names.map(x=>`<option value="${esc(x)}" ${selected===x?'selected':''}>${esc(x)}</option>`).join('')}`;
+ return `<option value="">Selecione</option>${names.map(x=>`<option value="${esc(x)}" ${selected===x?'selected':''}>${esc(x)}</option>`).join('')}`;
 }
 function contractModelOptions(selected=''){
  return `<option value="">Selecione</option>${db.contractModels.map(x=>`<option value="${esc(x)}" ${selected===x?'selected':''}>${esc(x)}</option>`).join('')}`;
@@ -3318,7 +3319,7 @@ function recalculateFrameworkRecord(e,preserveManual=true,st=salaryStructure()){
  if(e.step!==0)e.manualSalaryNote='';
  e.frameworkExceptional=e.step===0;e.newSalary=value;e.impact=Math.round((value-current)*100)/100;e.impactPct=current?e.impact/current:0;return e;
 }
-function updateFrameworkJob(i,value){const e=db.employees[i];if(!e)return;e.proposedJob=value;e.stepManual=false;e.frameworkManualReview=false;e.manualSalaryNote='';recalculateFrameworkRecord(e,false);saveDb();renderFramework();toast('Cargo proposto atualizado')}
+function updateFrameworkJob(i,value){const e=db.employees[i];if(!e||db.implementationLocked)return;if(value&&!db.jobs.some(j=>!jobIsDiscontinued(j)&&jobDisplayName(j)===value)){alert('Selecione um cargo ativo cadastrado.');return;}e.proposedJob=value;e.stepManual=false;e.frameworkManualReview=false;e.manualSalaryNote='';recalculateFrameworkRecord(e,false);saveDb();renderFramework();toast('Cargo proposto atualizado')}
 function updateFrameworkStep(i,value){const e=db.employees[i];if(!e||db.implementationLocked)return;const row=salaryClassRow(e.class),step=Number(value),recommended=recommendedStepForSalary(e.currentSalary,row?.steps);if(value===''||!Number.isInteger(step)||step<0||step>(row?.steps?.length||0)||(step===0&&recommended!==0)||(step>0&&Math.round(row.steps[step-1]*100)/100<Number(e.currentSalary))){alert('Este step é inválido ou reduziria o salário atual. Se estiver acima da faixa, utilize Step 0.');renderFramework();return;}e.step=step;e.stepManual=true;e.frameworkManualReview=false;e.newSalary=step===0?Number(e.currentSalary):Math.round(row.steps[step-1]*100)/100;recalculateFrameworkRecord(e,true);saveDb();renderFramework();toast('Step ajustado manualmente');}
 function frameworkStepOptions(e){const row=e.class?salaryClassRow(e.class):null;if(!row?.steps?.length)return '<option value="">—</option>';const recommended=recommendedStepForSalary(e.currentSalary,row.steps);return (e.frameworkReviewRequired?'<option value="" selected>Revisar step</option>':'')+row.steps.map((v,i)=>`<option value="${i+1}" ${!e.frameworkReviewRequired&&Number(e.step)===i+1?'selected':''} ${!db.implementationLocked&&Math.round(v*100)/100<Number(e.currentSalary)?'disabled':''}>Step ${i+1} · ${brl(v)}</option>`).join('')+((recommended===0||e.step===0)?`<option value="0" ${e.step===0&&!e.frameworkReviewRequired?'selected':''}>Step 0 · ${brl(e.currentSalary)} (excepcional)</option>`:'');}
 function updateFrameworkCharges(value){
@@ -3397,7 +3398,7 @@ function renderFramework(){
      <button class="btn btn-secondary" onclick="exportCsv('framework')">⇩ Exportar CSV</button>
    </div>
    <div class="notice" style="margin-bottom:14px">
-     <b>Acima da faixa:</b> ${frameworkIndicators().above} · <b>Sem alteração:</b> ${frameworkIndicators().unchanged} · <b>Pendentes:</b> ${frameworkIndicators().pending}<br><br><b>Cargos propostos:</b> somente cargos atualmente cadastrados e ativos podem ser selecionados.<br><br>
+     <b>Acima da faixa:</b> ${frameworkIndicators().above} · <b>Sem alteração:</b> ${frameworkIndicators().unchanged} · <b>Pendentes:</b> <span id="frameworkPendingCount">${frameworkIndicators().pending}</span><br><br><b>Cargos propostos:</b> somente cargos atualmente cadastrados e ativos podem ser selecionados.<br><br>
      <b>Regra do Step automático:</b> o sistema seleciona o primeiro Step da classe cujo salário seja igual ou superior ao salário atual. Se estiver acima da faixa, recomenda Step 0, preservando o salário e exigindo justificativa. Não é permitido selecionar step que reduza o salário.
    </div>
    <div class="table-wrap framework-table-scroll">
@@ -4104,7 +4105,7 @@ function createManagementSnapshot(force=false){
  }
 
  if(changed || !db.management.snapshotMeta?.createdAt){
-   if(!db.management.approvedMethodV10)db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:salaryTableCreationYear(),signature:structuredClone(mgmtImplementationSignature())};
+   if(!db.management.approvedMethodV10)db.management.approvedMethodV10={factors:structuredClone(db.factors),classes:structuredClone(pointClassCalc()?.rows||[]),baseYear:mgmtBaseYear(),signature:structuredClone(mgmtImplementationSignature())};
    db.management.snapshotMeta={
      ...(db.management.snapshotMeta||{}),
      createdAt:db.management.snapshotMeta?.createdAt||new Date().toISOString(),
@@ -4150,6 +4151,15 @@ function salaryTableCreationYear(){
  const y=Number(db.settings?.salaryTableCreationYear||current);
  return Number.isInteger(y)&&y>=1900&&y<=current?y:current;
 }
+// V10.0.1 — ano-base da Gestão independente da Implantação.
+function mgmtBaseYear(management=db.management){
+ const current=mgmtSystemCurrentYear();
+ const valid=y=>Number.isInteger(y)&&y>=1900&&y<=current;
+ const approved=Number(management?.approvedMethodV10?.baseYear);
+ if(valid(approved))return approved;
+ const years=(Array.isArray(management?.salaryYears)?management.salaryYears:[]).map(x=>Number(x?.year)).filter(valid);
+ return years.length?Math.min(...years):salaryTableCreationYear();
+}
 function mgmtSystemCurrentYear(){return new Date().getFullYear()}
 function cloneMgmtSalaryYearFrom(base,year,adjustment=0){
  const factor=1+Number(adjustment||0)/100;
@@ -4157,9 +4167,9 @@ function cloneMgmtSalaryYearFrom(base,year,adjustment=0){
    year:Number(year),
    effectiveDate:`${Number(year)}-01-01`,
    adjustment:Number(adjustment||0),
-   adjustmentType:Number(year)===salaryTableCreationYear()?'Implantação':'Dissídio / Reajuste',
-   source:Number(year)===salaryTableCreationYear()?'Implantação':`Tabela ${Number(year)-1}`,
-   note:Number(year)===salaryTableCreationYear()?'Tabela-base criada a partir da implantação.':'Aguardando registro do dissídio / reajuste.',
+   adjustmentType:Number(year)===mgmtBaseYear()?'Implantação':'Dissídio / Reajuste',
+   source:Number(year)===mgmtBaseYear()?'Implantação':`Tabela ${Number(year)-1}`,
+   note:Number(year)===mgmtBaseYear()?'Tabela-base criada a partir da implantação.':'Aguardando registro do dissídio / reajuste.',
    steps:base.steps,
    modelStep:base.modelStep,
    amplitude:base.amplitude,
@@ -4173,7 +4183,7 @@ function cloneMgmtSalaryYearFrom(base,year,adjustment=0){
 function ensureMgmtSalaryTimeline(){
  if(!db.management||typeof db.management!=='object')return;
  if(!Array.isArray(db.management.salaryYears))db.management.salaryYears=[];
- const baseYear=Number(db.management.approvedMethodV10?.baseYear||salaryTableCreationYear()),currentYear=mgmtSystemCurrentYear();
+ const baseYear=mgmtBaseYear(),currentYear=mgmtSystemCurrentYear();
 
  // Normaliza registros existentes e elimina duplicidades por ano.
  // Para o ano-base, prioriza o registro da Implantação.
@@ -4202,7 +4212,7 @@ function ensureMgmtSalaryTimeline(){
 
  db.management.salaryYears=[...byYear.values()].sort((a,b)=>Number(a.year)-Number(b.year));
 
- // Garante uma única tabela-base exatamente no ano informado na Implantação.
+ // Garante uma única tabela-base no ano original da Gestão.
  let base=db.management.salaryYears.find(x=>Number(x.year)===baseYear);
  const baseLooksLikeImplantation=base && (
    String(base.adjustmentType||'').toLowerCase().includes('implant') ||
@@ -4636,7 +4646,7 @@ function renderMgmtOverview(){
  document.getElementById('mgmt-page-overview').innerHTML=`
  <div class="mgmt-source-banner">${db.implementationLocked?`<b>Implantação finalizada.</b> A Gestão utiliza uma cópia independente da estrutura aprovada. Alterações feitas aqui não modificam a Implantação.<br><span style="font-size:11px">Base atual da Gestão: ${mgmtJobs().length} cargo(s) e ${mgmtEmployees().length} colaborador(es).</span>`:'<b>Atenção:</b> a implantação ainda está aberta. Alterações feitas na implantação podem mudar a estrutura-base utilizada pela gestão.'}</div>
  <div class="grid kpis">
-  <div class="card kpi"><div class="kpi-label">ANO / VIGÊNCIA ATUAL</div><div class="kpi-value">${y?.year||'—'}</div><div class="kpi-foot">${y?.adjustment?`Último reajuste: ${n1(y.adjustment)}%`:'Tabela-base da implantação'}</div></div>
+  <div class="card kpi"><div class="kpi-label">ANO / VIGÊNCIA ATUAL</div><div class="kpi-value">${y?.year||'—'}</div><div class="kpi-foot">${!y?'Sem tabela salarial':Number(y.year)===mgmtBaseYear()?'Tabela-base da Gestão':`Último reajuste: ${n1(y.adjustment||0)}%`}</div></div>
   <div class="card kpi"><div class="kpi-label">COLABORADORES ATIVOS</div><div class="kpi-value">${activePeople.length}</div><div class="kpi-foot">${mgmtEmployees().length-activePeople.length} desligado(s)</div></div>
   <div class="card kpi"><div class="kpi-label">CARGOS ATIVOS</div><div class="kpi-value">${activeJobs.length}</div><div class="kpi-foot">${extinct.length} cargo(s) extinto(s)</div></div>
   
@@ -4670,7 +4680,7 @@ function renderMgmtOverview(){
 function openMgmtYearModal(){
  ensureManagementData();
  const latest=[...db.management.salaryYears].sort((a,b)=>Number(b.year)-Number(a.year))[0];
- const next=(latest?.year||salaryTableCreationYear())+1;
+ const next=(latest?.year||mgmtBaseYear())+1;
  modalBody.innerHTML=`<div class="section-title"><div><h3>Adicionar nova vigência salarial</h3><p>Copie a tabela vigente e aplique o reajuste/dissídio do novo período.</p></div><button class="btn btn-secondary btn-sm" onclick="closeModal()">✕</button></div>
  <div class="fields" style="grid-template-columns:1fr 1fr 1fr">
   <div class="field"><label>Ano</label><input id="mgmtYear" type="number" value="${next}"></div>
@@ -4686,6 +4696,7 @@ function mgmtParsePercent(v){return Number(String(v||'').trim().replace(/\./g,''
 function saveMgmtYear(){
  const year=Number(document.getElementById('mgmtYear')?.value),adj=mgmtParsePercent(document.getElementById('mgmtAdjustment')?.value),date=document.getElementById('mgmtEffectiveDate')?.value,note=document.getElementById('mgmtYearNote')?.value.trim()||'';
  if(!Number.isInteger(year)||year<2000)return alert('Informe um ano válido.');
+ if(year<=mgmtBaseYear())return alert('A nova vigência deve ser posterior ao ano-base da Gestão.');
  if(!Number.isFinite(adj))return alert('Informe o percentual de reajuste.');
  if(db.management.salaryYears.some(x=>Number(x.year)===year))return alert('Já existe uma tabela salarial cadastrada para este ano.');
  const base=[...db.management.salaryYears].sort((a,b)=>Number(b.year)-Number(a.year))[0]||snapshotCurrentSalaryTable(year-1);
@@ -4722,10 +4733,11 @@ function renderMgmtAdjustments(){
  ensureManagementData();const ys=[...db.management.salaryYears].sort((a,b)=>Number(b.year)-Number(a.year));
  document.getElementById('mgmt-page-adjustments').innerHTML=`<div class="card"><div class="section-title"><div><h2>Histórico de Reajustes e Dissídios</h2><p>Informe os reajustes a partir do ano seguinte à criação da tabela. O ano atual é a vigência corrente.</p></div></div>
  <div class="table-wrap"><table class="table"><thead><tr><th>Ano</th><th>Vigência</th><th>Tipo</th><th class="num">Percentual</th><th>Base</th><th>Observação</th><th>Ações</th></tr></thead><tbody>
- ${ys.map(y=>`<tr><td><b>${y.year}</b></td><td>${formatAdmission(y.effectiveDate)}</td><td>${esc(y.adjustmentType||'')}</td><td class="num"><b>${n1(y.adjustment||0)}%</b></td><td>${esc(y.source||'')}</td><td>${esc(y.note||'—')}</td><td>${Number(y.year)===salaryTableCreationYear()?'<span class="badge badge-purple">Tabela base</span>':`<button class="btn btn-secondary btn-sm" onclick="openMgmtAdjustmentEdit(${y.year})">Editar</button>`}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">Nenhum reajuste registrado.</td></tr>'}
+ ${ys.map(y=>`<tr><td><b>${y.year}</b></td><td>${formatAdmission(y.effectiveDate)}</td><td>${esc(y.adjustmentType||'')}</td><td class="num"><b>${n1(y.adjustment||0)}%</b></td><td>${esc(y.source||'')}</td><td>${esc(y.note||'—')}</td><td>${Number(y.year)===mgmtBaseYear()?'<span class="badge badge-purple">Tabela base</span>':`<button class="btn btn-secondary btn-sm" onclick="openMgmtAdjustmentEdit(${y.year})">Editar</button>`}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">Nenhum reajuste registrado.</td></tr>'}
  </tbody></table></div></div>`;
 }
 function openMgmtAdjustmentEdit(year){
+ if(Number(year)<=mgmtBaseYear())return alert('A tabela-base original da Gestão não pode ser editada.');
  ensureManagementData();
  const y=db.management.salaryYears.find(x=>Number(x.year)===Number(year));
  if(!y)return;
@@ -4744,7 +4756,7 @@ function rebuildMgmtSalaryYearsFrom(startYear){
  const years=[...db.management.salaryYears].sort((a,b)=>Number(a.year)-Number(b.year));
  for(let i=0;i<years.length;i++){
    const cur=years[i];
-   if(Number(cur.year)<Number(startYear) || Number(cur.year)===salaryTableCreationYear())continue;
+   if(Number(cur.year)<Number(startYear) || Number(cur.year)<=mgmtBaseYear())continue;
    const prev=years[i-1];
    if(!prev?.rows?.length)continue;
    const factor=1+Number(cur.adjustment||0)/100;
@@ -4762,6 +4774,7 @@ function rebuildMgmtSalaryYearsFrom(startYear){
 }
 
 function saveMgmtAdjustmentEdit(year){
+ if(Number(year)<=mgmtBaseYear())return alert('A tabela-base original da Gestão não pode ser editada.');
  const y=db.management.salaryYears.find(x=>Number(x.year)===Number(year));
  if(!y)return;
  const adj=mgmtParsePercent(document.getElementById('mgmtEditAdjustment')?.value);
@@ -5492,7 +5505,7 @@ function importManagementBackup(input){
      }
 
      const incoming=structuredClone(pkg.management);
-     if(incoming&&!incoming.approvedMethodV10&&db.management?.approvedMethodV10)incoming.approvedMethodV10=structuredClone(db.management.approvedMethodV10);
+     if(incoming&&!incoming.approvedMethodV10&&db.management?.approvedMethodV10)incoming.approvedMethodV10={...structuredClone(db.management.approvedMethodV10),baseYear:mgmtBaseYear(incoming)};
      if(!incoming||typeof incoming!=='object')throw new Error('Dados de Gestão inválidos.');
      if(!Array.isArray(incoming.jobs)||!Array.isArray(incoming.employees)||!Array.isArray(incoming.salaryYears)){
        throw new Error('O backup não contém a estrutura mínima esperada de cargos, colaboradores e tabelas salariais.');
@@ -5674,7 +5687,7 @@ function buildProjectPayload(){
  return {
    format:PROJECT_FORMAT,
    formatVersion:PROJECT_FORMAT_VERSION,
-   appVersion:'10.0.0',
+   appVersion:'10.0.1',
    savedAt:new Date().toISOString(),
    companyLogo:projectCompanyLogo||'',
    data:db
@@ -5801,7 +5814,7 @@ function hydrateProjectData(raw){
  if(!next.management.jobStatus||typeof next.management.jobStatus!=='object')next.management.jobStatus={};
  if(!next.management.snapshotMeta||typeof next.management.snapshotMeta!=='object')next.management.snapshotMeta={};
 
- next.version='10.0.0';
+ next.version='10.0.1';
  return next;
 }
 function refreshWholeAppAfterProjectLoad(){
